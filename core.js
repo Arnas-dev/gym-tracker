@@ -66,6 +66,24 @@ export function liveSessions(data) {
   return (data.sessions || []).filter((s) => !s.deleted).sort(compareSessions);
 }
 
+// A workout left without tapping Finish is closed at its last edit once it is
+// `hours` old, so it is never reopened as a new day's workout. One with no sets
+// logged is removed. Returns true when something changed.
+export function closeStale(data, now, hours = 6) {
+  let changed = false;
+  for (const s of data.sessions || []) {
+    if (s.deleted || s.finishedAt) continue;
+    const lastEdit = s.updatedAt || s.startedAt || 0;
+    if (now - lastEdit < hours * 3600000) continue;
+    const sets = Object.values(s.entries || {}).reduce((n, e) => n + doneSets(e).length, 0);
+    if (sets) s.finishedAt = lastEdit;
+    else s.deleted = true;
+    s.updatedAt = now;
+    changed = true;
+  }
+  return changed;
+}
+
 export function nextDay(data, plan) {
   const rot = plan.rotation;
   const done = liveSessions(data).filter((s) => s.finishedAt);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeData, nextDay, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN } from '../core.js';
+import { mergeData, nextDay, closeStale, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN } from '../core.js';
 
 const s = (id, date, day, updatedAt, extra = {}) => ({ id, date, day, startedAt: updatedAt, finishedAt: updatedAt + 1, updatedAt, entries: {}, ...extra });
 
@@ -37,6 +37,24 @@ test('the next day follows the rotation after the last finished session', () => 
   assert.equal(nextDay({ sessions: [] }, DEFAULT_PLAN), 'A');
   assert.equal(nextDay({ sessions: [s('1', '2026-12-01', 'A', 1)] }, DEFAULT_PLAN), 'B');
   assert.equal(nextDay({ sessions: [s('1', '2026-12-01', 'A', 1), s('2', '2026-12-03', 'C', 2)] }, DEFAULT_PLAN), 'A');
+});
+
+test('a workout left open on an earlier day is never reopened as today\'s', () => {
+  const H = 3600000;
+  const open = { id: 'o', date: '2026-12-01', day: 'A', startedAt: 0, finishedAt: null, updatedAt: H, entries: { 'chest-press': { sets: [{ w: 45, r: 9 }] } } };
+  const data = { sessions: [open] };
+  assert.equal(closeStale(data, 2 * H), false, 'a workout in progress stays open');
+  assert.equal(closeStale(data, 2 * 24 * H), true);
+  assert.equal(open.finishedAt, H, 'closed at its last edit');
+  assert.equal(nextDay(data, DEFAULT_PLAN), 'B', 'the rotation moves on');
+});
+
+test('an abandoned workout with nothing logged disappears instead of counting', () => {
+  const empty = { id: 'e', date: '2026-12-01', day: 'A', startedAt: 0, finishedAt: null, updatedAt: 0, entries: {} };
+  const data = { sessions: [empty] };
+  closeStale(data, 48 * 3600000);
+  assert.equal(empty.deleted, true);
+  assert.equal(nextDay(data, DEFAULT_PLAN), 'A');
 });
 
 test('weights typed with a comma are read like a dot', () => {

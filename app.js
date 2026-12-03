@@ -1,5 +1,5 @@
 import {
-  DEFAULT_PLAN, emptyData, mergeData, liveSessions, nextDay, parseNum, doneSets,
+  DEFAULT_PLAN, emptyData, mergeData, liveSessions, nextDay, closeStale, parseNum, doneSets,
   lastEntry, formatSets, hint, toCsv, utf8ToB64, b64ToUtf8, sameContent,
 } from './core.js';
 
@@ -100,6 +100,7 @@ async function fetchRemote() {
 let syncing = false;
 let syncAgain = false;
 let syncTimer = null;
+let retryDelay = 5000;
 
 function scheduleSync(ms) {
   clearTimeout(syncTimer);
@@ -131,17 +132,27 @@ async function sync() {
       save();
       meta.lastSync = Date.now();
       meta.lastError = '';
+      meta.netFail = false;
       meta.dirty = edits !== editsAtStart;
+      retryDelay = 5000;
       saveMeta();
       break;
     }
   } catch (e) {
-    meta.lastError = e.message || String(e);
-    saveMeta();
+    if (e instanceof TypeError) {
+      // No answer from GitHub (weak signal): not the user's problem to fix, just try again later.
+      meta.netFail = true;
+      saveMeta();
+      scheduleSync(retryDelay);
+      retryDelay = Math.min(retryDelay * 3, 300000);
+    } else {
+      meta.lastError = e.message || String(e);
+      saveMeta();
+    }
   } finally {
     syncing = false;
     renderStatus();
-    if (syncAgain || meta.dirty) { syncAgain = false; if (!meta.lastError) scheduleSync(1500); }
+    if ((syncAgain || meta.dirty) && !meta.lastError && !meta.netFail) { syncAgain = false; scheduleSync(1500); }
     if (location.hash === '' || location.hash === '#/') renderHomeList();
   }
 }
@@ -171,6 +182,7 @@ function renderStatus(text) {
   if (text) msg = text;
   else if (!configured()) { msg = 'Saved on this phone only. Set up sync'; cls = 'warn'; }
   else if (meta.lastError) { msg = 'Sync failed: tap for details'; cls = 'bad'; }
+  else if (meta.netFail) msg = 'No connection to GitHub: will retry';
   else if (meta.dirty) msg = navigator.onLine ? 'Waiting to sync…' : 'Offline: will sync later';
   else if (meta.lastSync) msg = `Synced ${hhmm(meta.lastSync)}`;
   else msg = 'Not synced yet';
@@ -392,7 +404,11 @@ function renderSettings() {
     meta.lastError = '';
     saveMeta();
     result.textContent = 'Saved. Syncing…';
-    sync().then(() => { result.textContent = meta.lastError ? 'Sync failed: ' + meta.lastError : `Synced. ${liveSessions(data).length} sessions in total.`; });
+    sync().then(() => {
+      if (meta.lastError) result.textContent = 'Sync failed: ' + meta.lastError;
+      else if (meta.netFail) result.textContent = "Couldn't reach GitHub (no signal?). It will retry by itself.";
+      else result.textContent = `Synced. ${liveSessions(data).length} sessions in total.`;
+    });
   };
   $('#test').onclick = async () => {
     if (!configured()) { result.textContent = 'Fill in owner, repo and token first, then Save.'; return; }
@@ -414,6 +430,7 @@ function renderSettings() {
 }
 
 function route() {
+  if (closeStale(data, Date.now())) touched();
   const h = location.hash || '#/';
   app().oninput = app().onchange = app().onclick = null;
   if (h.startsWith('#/s/')) renderSession(decodeURIComponent(h.slice(4)));
@@ -445,7 +462,12 @@ function route() {
 $('#status').onclick = () => { if (meta.lastError || !configured()) location.hash = '#/settings'; else sync(); };
 addEventListener('hashchange', route);
 addEventListener('online', () => sync());
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && meta.dirty) sync(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { if (meta.dirty) sync(); return; }
+  // iOS resumes a Home Screen app without reloading it
+  if (closeStale(data, Date.now())) { touched(); route(); }
+  if (meta.dirty || meta.netFail || meta.lastError) sync();
+});
 route();
 sync();
 
