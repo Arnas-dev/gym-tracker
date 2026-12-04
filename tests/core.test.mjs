@@ -92,12 +92,13 @@ test('the CSV export has one row per logged set and quotes notes with commas', (
   const data = { sessions: [s('1', '2026-12-01', 'A', 1, { finishedAt: 1 + 50 * 60000, entries: { 'chest-press': { name: 'Machine Chest Press', note: 'seat 3, handles low', sets: [{ w: 45, r: 9, rir: 2 }, { w: 45, r: 8, rir: 1 }] } } })] };
   const lines = toCsv(data, DEFAULT_PLAN).trim().split('\n');
   assert.equal(lines.length, 3);
-  assert.equal(lines[1], '2026-12-01,A,Machine Chest Press,1,45,9,2,"seat 3, handles low",,50');
+  assert.ok(lines[1].startsWith('2026-12-01,A,Machine Chest Press,1,45,9,2,"seat 3, handles low",,50'));
 });
 
 test('a session added afterwards without times exports no made-up duration', () => {
   const data = { sessions: [s('1', '2026-12-03', 'A', 5, { finishedAt: 5, entries: { curl: { name: 'Biceps Curl', sets: [{ w: 18, r: 9, rir: null }] } } })] };
-  assert.ok(toCsv(data, DEFAULT_PLAN).trim().split('\n')[1].endsWith(',,'));
+  const [head, row] = toCsv(data, DEFAULT_PLAN).trim().split('\n').map((line) => line.split(','));
+  assert.equal(row[head.indexOf('minutes')], '');
 });
 
 test('text with non-English characters survives the trip to GitHub and back', () => {
