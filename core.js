@@ -380,7 +380,13 @@ export function takenIds(plan, data) {
   return ids;
 }
 
-// Plan edits give back a new plan stamped `now` (the newest plan wins a sync), or the same plan when nothing changed.
+// The stamp for a plan edit made on this device: the time, so the newest plan wins a sync. A device that
+// has never synced has not seen the plan on the server, so its edits get no newer stamp and the server's plan wins.
+export function planStamp(plan, now, lastSync) {
+  return lastSync ? now : ((plan && plan.updatedAt) || 0);
+}
+
+// Plan edits give back a new plan with the given stamp, or the same plan when nothing changed.
 const copyPlan = (plan, now) => ({ ...JSON.parse(JSON.stringify(plan)), updatedAt: now });
 
 export function addToPlan(plan, day, exercise, now) {

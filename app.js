@@ -4,7 +4,7 @@ import {
   isLogged, previousSet, setRows, firstOpenSet, nextOpenExercise, sessionProgress,
   restSeconds, clock, exerciseHistory, settleDrafts, has, setLook, rowView,
   LOADS, loadLabel, nextLoad, defaultLoad, loadOf, entryLoad, isEmptyEntry, sessionExercises, knownExercises,
-  findExercises, sameExercise, newExerciseId, takenIds, addToPlan, removeFromPlan, setPlanLoad,
+  findExercises, sameExercise, newExerciseId, takenIds, planStamp, addToPlan, removeFromPlan, setPlanLoad,
 } from './core.js';
 
 // ---------- storage (prefixed: every repo on this github.io origin shares localStorage)
@@ -27,9 +27,7 @@ const configured = () => !!(settings.owner && settings.repo && settings.token);
 const save = () => store.set('data', data);
 const saveMeta = () => store.set('meta', meta);
 const getSession = (id) => (data.sessions || []).find((s) => s.id === id);
-// A plan edit made here is stamped with the time, and the newest plan wins a sync. A phone that has
-// never synced has not seen the plan on the server, so its edits get no newer stamp and the server's plan wins.
-const planStamp = () => (meta.lastSync ? Date.now() : (plan().updatedAt || 0));
+const stamp = () => planStamp(plan(), Date.now(), meta.lastSync);
 const changePlan = (next) => { if (next !== plan()) data.plan = next; };
 
 function touched() {
@@ -363,7 +361,8 @@ function exHtml(s, ex) {
 }
 
 // ----- "Add exercise": a row at the end of the workout that opens into a small form
-const addLoad = (a) => a.load || defaultLoad(null, a.name);
+// What the weight means in the form: what was tapped, else what a known exercise of that name has now, else the default.
+const addLoad = (a) => a.load || (sameExercise(knownExercises(plan(), data), a.name) || {}).load || defaultLoad(null, a.name);
 
 function pickListHtml(exs) {
   const a = ui.add;
@@ -650,7 +649,7 @@ function renderSession(id) {
       const ex = exOf(t.dataset.load);
       const entry = ensureEntry(sess, ex);
       entry.load = nextLoad(entryLoad(entry, ex.id));
-      if (!sess.finishedAt) changePlan(setPlanLoad(plan(), ex.id, entry.load, planStamp()));
+      if (!sess.finishedAt) changePlan(setPlanLoad(plan(), ex.id, entry.load, stamp()));
       edited(sess);
       draw(false);
     } else if (t.dataset.add !== undefined) {
@@ -690,7 +689,7 @@ function renderSession(id) {
       const ex = { id: k ? k.id : newExerciseId(name, takenIds(plan(), data)), name: k ? k.name : name, sets: count, min, max, load: addLoad(a) };
       sess.entries = sess.entries || {};
       sess.entries[ex.id] = { name: ex.name, note: '', sets: blankSets(count), load: ex.load, min, max };
-      if (a.keep) changePlan(addToPlan(plan(), sess.day, { ...ex, ...(k && k.note ? { note: k.note } : {}), ...(k && k.rest ? { rest: k.rest } : {}) }, planStamp()));
+      if (a.keep) changePlan(addToPlan(plan(), sess.day, { ...ex, ...(k && k.note ? { note: k.note } : {}), ...(k && k.rest ? { rest: k.rest } : {}) }, stamp()));
       edited(sess);
       ui.open = ex.id;
       toast(a.keep ? `Added and kept in Day ${sess.day}` : 'Added to this workout');
@@ -699,7 +698,7 @@ function renderSession(id) {
       const exId = t.dataset.remove || t.dataset.unkeep;
       if (t.dataset.remove && !isEmptyEntry(sess.entries?.[exId])) { toast('Clear its numbers first'); draw(false); return; } // typed since the row was drawn
       if (!t.dataset.armed) { arm(t, 'Tap again to remove'); return; }
-      if (t.dataset.unkeep) changePlan(removeFromPlan(plan(), sess.day, exId, planStamp()));
+      if (t.dataset.unkeep) changePlan(removeFromPlan(plan(), sess.day, exId, stamp()));
       // nothing typed is thrown away: an exercise with numbers in it stays in this workout
       if (sess.entries && sess.entries[exId] && isEmptyEntry(sess.entries[exId])) { delete sess.entries[exId]; sess.updatedAt = Date.now(); }
       touched();

@@ -4,7 +4,7 @@ import {
   mergeData, nextDay, closeStale, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN,
   doneSets, settleDrafts, setLook, rowView, suggestSet, firstOpenSet, nextOpenExercise, sessionProgress, restSeconds, clock, exerciseHistory,
   loadOf, entryLoad, loadLabel, nextLoad, sessionExercises, knownExercises, findExercises, sameExercise, newExerciseId, takenIds,
-  addToPlan, removeFromPlan, setPlanLoad, isEmptyEntry,
+  addToPlan, removeFromPlan, setPlanLoad, isEmptyEntry, planStamp,
 } from '../core.js';
 
 const s = (id, date, day, updatedAt, extra = {}) => ({ id, date, day, startedAt: updatedAt, finishedAt: updatedAt + 1, updatedAt, entries: {}, ...extra });
@@ -390,4 +390,16 @@ test('an exercise counts as empty only while no weight or reps are in any of its
   assert.equal(isEmptyEntry(cableEntry([blank(), blank()])), true);
   assert.equal(isEmptyEntry(cableEntry([blank(), { w: 15, r: null, rir: null }])), false, 'a typed weight is not thrown away');
   assert.equal(isEmptyEntry(cableEntry([{ w: null, r: 12, rir: null, done: false }])), false);
+});
+
+test('a phone that has never synced does not overrule the plan on the server', () => {
+  const server = { ...DEFAULT_PLAN, updatedAt: 0, rotation: ['A', 'B'] };
+  const phone = addToPlan(DEFAULT_PLAN, 'A', cable, planStamp(DEFAULT_PLAN, 1800000000000, 0));
+  assert.deepEqual(mergeData({ plan: phone }, { plan: server }).plan.rotation, ['A', 'B']);
+});
+
+test('once a phone has synced, a plan edit made on it wins over the plan it synced with', () => {
+  const server = { ...DEFAULT_PLAN, updatedAt: 1700000000000 };
+  const phone = addToPlan(server, 'A', cable, planStamp(server, 1800000000000, 1750000000000));
+  assert.ok(planEx(mergeData({ plan: phone }, { plan: server }).plan, 'A', 'cable-fly'));
 });
