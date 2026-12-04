@@ -281,7 +281,8 @@ function startDay(day) {
 
 // ---------- session
 // What is open on screen. Never saved with the log: opening a card is not an edit.
-let ui = { sid: null, open: null, active: null, armed: false };
+// `panel` is the set whose reps-left strip was opened by hand (null: the strip sits under the next set to do).
+let ui = { sid: null, open: null, panel: null, armed: false };
 let armTimer = null;
 
 function ensureEntry(s, ex) {
@@ -292,54 +293,34 @@ function ensureEntry(s, ex) {
   return s.entries[ex.id];
 }
 
-// Open an exercise on set `i` (default: its first set still to do; null: no set being edited).
-function activate(s, ex, i) {
-  const entry = s.entries && s.entries[ex.id];
-  if (i === undefined) { i = firstOpenSet(ex, entry); if (i === -1) i = null; }
-  ui.open = ex.id;
-  ui.active = i;
+const has = (v) => v !== null && v !== undefined && v !== '';
+const leftText = (rir) => (rir === 4 ? '4+' : String(rir));
+// How a set row looks, from what is stored: logged, typed (numbers saved, not logged yet) or todo.
+const rowLook = (st, isNext) => (isLogged(st) ? 'logged' : has(st && st.r) || has(st && st.w) ? 'typed' : 'todo') + (isNext ? ' next' : '');
+
+function stripHtml(st, n) {
+  const chips = [0, 1, 2, 3, 4].map((k) => `<button type="button" data-rir="${k}" aria-pressed="${st.rir === k}" aria-label="${k === 4 ? '4 or more' : k} reps left">${leftText(k)}</button>`).join('');
+  return `<div class="strip" role="group" aria-label="Set ${n} reps left"><span class="lab">reps left</span><span class="seg">${chips}</span>
+    ${has(st.w) || has(st.r) || has(st.rir) ? '<button type="button" class="link" data-clear>Clear</button>' : ''}</div>`;
 }
 
-const kg = (w) => (w === null || w === undefined ? 'BW' : `${w} kg`);
-const setText = (st) => `${kg(st.w)} × ${st.r}`;
-const leftText = (rir) => (rir === null || rir === undefined ? '' : `${rir === 4 ? '4+' : rir} left`);
-
-function editorHtml(ex, entry, i, last) {
-  const v = suggestSet(entry, i, last);
+// One line per set: number, last time, kg, reps, reps left, check.
+function rowHtml(s, ex, entry, i, last, next, strip) {
+  const st = (entry && entry.sets[i]) || {};
+  const logged = isLogged(st);
+  // A workout in progress suggests numbers for the sets still to do; a finished one shows only what was saved.
+  const v = s.finishedAt || logged ? { w: has(st.w) ? st.w : null, r: has(st.r) ? st.r : null } : suggestSet(entry, i, last);
   const ref = previousSet(last, i);
-  const logged = isLogged(entry && entry.sets[i]);
-  const rirs = [0, 1, 2, 3, 4].map((n) => `<button type="button" data-rir="${n}" aria-pressed="${v.rir === n}" aria-label="${n === 4 ? '4 or more' : n} reps left">${n === 4 ? '4+' : n}</button>`).join('');
-  return `<div class="set" data-ex="${esc(ex.id)}" data-i="${i}"${logged ? '' : ' data-fresh="1"'}>
-    <div class="ed-top"><strong>Set ${i + 1}</strong>
-      ${ref ? `<button type="button" class="fill" data-fill aria-label="Fill in last time's numbers">Last ${esc(setText(ref))}${leftText(ref.rir) ? ` · ${leftText(ref.rir)}` : ''}</button>` : `<span class="muted small">${ex.max ? `aim for ${ex.min}–${ex.max}` : 'as many as you can'}</span>`}
-    </div>
-    <div class="field"><span class="lab">kg</span>
-      <button type="button" class="step" data-step="w" data-d="-1" aria-label="Less weight">−</button>
-      <input class="w" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="kg" value="${v.w ?? ''}" aria-label="Set ${i + 1} weight in kg">
-      <button type="button" class="step" data-step="w" data-d="1" aria-label="More weight">+</button>
-    </div>
-    <div class="field"><span class="lab">reps</span>
-      <button type="button" class="step" data-step="r" data-d="-1" aria-label="Fewer reps">−</button>
-      <input class="r" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done" placeholder="${ex.max ? `${ex.min}–${ex.max}` : 'reps'}" value="${v.r ?? ''}" aria-label="Set ${i + 1} reps">
-      <button type="button" class="step" data-step="r" data-d="1" aria-label="More reps">+</button>
-    </div>
-    <div class="rirs" role="group" aria-label="Reps left"><span class="lab">reps left</span>${rirs}</div>
-    <div class="ed-actions">
-      ${logged ? '<button type="button" class="link" data-clear>Clear</button>' : ''}
-      <button type="button" class="primary log" data-log>${logged ? 'Done' : `${CHECK} Log set ${i + 1}`}</button>
-    </div>
+  const n = i + 1;
+  return `<div class="set ${rowLook(st, i === next)}" data-ex="${esc(ex.id)}" data-i="${i}"${logged ? '' : ' data-fresh="1"'}>
+    <span class="n">${n}</span>
+    <span class="prev">${ref ? `${esc(has(ref.w) ? ref.w : 'BW')}×${esc(ref.r)}${has(ref.rir) ? `<small>${leftText(ref.rir)} left</small>` : ''}` : '–'}</span>
+    <input class="w" inputmode="decimal" autocomplete="off" enterkeyhint="next" placeholder="kg" value="${v.w ?? ''}" aria-label="Set ${n} weight in kg">
+    <input class="r" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done" placeholder="${ex.max ? `${ex.min}–${ex.max}` : 'reps'}" value="${v.r ?? ''}" aria-label="Set ${n} reps">
+    <button type="button" class="left" data-panel aria-expanded="${strip}" aria-label="Set ${n} reps left${has(st.rir) ? `: ${leftText(st.rir)}` : ''}">${has(st.rir) ? leftText(st.rir) : '–'}</button>
+    <button type="button" class="tick" data-log aria-label="${logged ? `Set ${n} is logged. Options` : `Log set ${n}`}">${CHECK}</button>
+    ${strip ? stripHtml(st, n) : ''}
   </div>`;
-}
-
-function rowHtml(entry, i, last) {
-  const st = entry && entry.sets[i];
-  if (isLogged(st)) {
-    return `<button type="button" class="row logged" data-row="${i}" aria-label="Set ${i + 1}, logged: ${esc(setText(st))}. Edit">
-      <span class="n">${i + 1}</span><span class="val">${esc(setText(st))}</span><span class="meta">${leftText(st.rir)}</span><span class="tick">${CHECK}</span></button>`;
-  }
-  const ref = previousSet(last, i);
-  return `<button type="button" class="row todo" data-row="${i}" aria-label="Set ${i + 1}, not logged yet">
-    <span class="n">${i + 1}</span><span class="val">${ref ? esc(setText(ref)) : '–'}</span><span class="meta">${ref ? 'last time' : ''}</span><span class="tick"></span></button>`;
 }
 
 function exHtml(s, ex) {
@@ -347,6 +328,7 @@ function exHtml(s, ex) {
   const rows = setRows(ex, entry);
   const done = doneSets(entry).length;
   const isOpen = ui.open === ex.id;
+  const next = s.finishedAt ? -1 : firstOpenSet(ex, entry);
   const full = rows > 0 && firstOpenSet(ex, entry) === -1;
   const head = `<button type="button" class="ex-head" data-open="${esc(ex.id)}" aria-expanded="${isOpen}">
       <span class="ring${full ? ' full' : ''}" style="--p:${rows ? Math.round((done / rows) * 100) : 0}">${full ? CHECK : `<span>${done}/${rows}</span>`}</span>
@@ -354,12 +336,14 @@ function exHtml(s, ex) {
       ${CHEV}</button>`;
   if (!isOpen) return `<section class="ex" data-ex="${esc(ex.id)}">${head}</section>`;
   const last = lastEntry(data, ex.id, s.id);
+  const strip = ui.panel !== null ? ui.panel : next; // one strip at a time
   return `<section class="ex open" data-ex="${esc(ex.id)}">${head}
     <div class="ex-body">
       ${ex.note || done ? `<p class="plan-note">${esc([done ? range(ex) : '', ex.note].filter(Boolean).join(' · '))}</p>` : ''}
-      ${last ? `<a class="last" href="#/x/${encodeURIComponent(ex.id)}"><span><span class="when">Last time · ${esc(niceDate(last.session.date))}${last.entry.note ? ` · ${esc(last.entry.note)}` : ''}</span>${esc(formatSets(last.entry))}</span>${CHEV}</a>` : ''}
       <p class="hint">${esc(hint(ex, last))}</p>
-      ${Array.from({ length: rows }, (_, i) => (i === ui.active ? editorHtml(ex, entry, i, last) : rowHtml(entry, i, last))).join('')}
+      ${last ? `<a class="last" href="#/x/${encodeURIComponent(ex.id)}"><span>Last time · ${esc(niceDate(last.session.date))}${last.entry.note ? ` · ${esc(last.entry.note)}` : ''}</span>${CHEV}</a>` : ''}
+      <div class="cols" aria-hidden="true"><span>Set</span><span>Last</span><span>kg</span><span>Reps</span><span>Left</span><span></span></div>
+      ${Array.from({ length: rows }, (_, i) => rowHtml(s, ex, entry, i, last, next, i === strip)).join('')}
       <div class="ex-tools">
         <button type="button" class="link" data-addset="${esc(ex.id)}">+ set</button>
         ${entry && entry.sets.length > 1 ? `<button type="button" class="link" data-rmset="${esc(ex.id)}">− set</button>` : ''}
@@ -437,17 +421,35 @@ function tickRest() {
   if (left > 0) $('#line').style.width = `${Math.min(100, (left / meta.rest.total) * 100).toFixed(1)}%`;
 }
 
+// The part of the screen a row can be seen in: under the top bar, above the keyboard or the bottom bar.
+function visibleBand() {
+  const vv = window.visualViewport;
+  const keyboard = vv && vv.height < innerHeight - 120;
+  return {
+    top: $('.top').getBoundingClientRect().bottom + 8,
+    bottom: (keyboard ? vv.offsetTop + vv.height : innerHeight - bar().offsetHeight) - 8,
+  };
+}
+
 // Scroll just enough to show the open exercise: its heading when that is above the screen,
-// else the set being logged (with its button) above the bottom bar.
+// else the next set to do above the bottom bar.
 function revealOpen() {
   const card = $('.ex.open');
   if (!card) return;
-  const top = $('.top').getBoundingClientRect().bottom + 8;
-  const bottom = innerHeight - bar().offsetHeight - 8;
+  const { top, bottom } = visibleBand();
   const c = card.getBoundingClientRect();
-  const t = ($('.set', card) || card).getBoundingClientRect();
+  const t = ($('.set.next', card) || card).getBoundingClientRect();
   if (c.top < top) scrollBy(0, c.top - top);
   else if (t.bottom > bottom) scrollBy(0, Math.min(t.bottom - bottom, c.top - top));
+}
+
+// The row being typed in stays in sight when the keyboard comes up.
+function keepVisible(row) {
+  if (!row || !row.isConnected) return;
+  const { top, bottom } = visibleBand();
+  const r = row.getBoundingClientRect();
+  if (r.bottom > bottom) scrollBy(0, r.bottom - bottom);
+  else if (r.top < top) scrollBy(0, r.top - top);
 }
 
 function renderSession(id) {
@@ -456,11 +458,7 @@ function renderSession(id) {
   const exs = exercisesFor(s);
   const title = plan().days[s.day]?.title || '';
   chrome(`Day ${s.day}${title ? ` · ${title}` : ''}`, '#/');
-  if (ui.sid !== id) {
-    ui = { sid: id, open: null, active: null, armed: false };
-    const first = s.finishedAt ? null : nextOpenExercise(exs, s, null);
-    if (first) activate(s, exs.find((x) => x.id === first));
-  }
+  if (ui.sid !== id) ui = { sid: id, open: s.finishedAt ? null : nextOpenExercise(exs, s, null), panel: null, armed: false };
   ui.armed = false;
 
   const sid = s.id;
@@ -476,7 +474,7 @@ function renderSession(id) {
         <label class="date">Date <input type="date" id="sdate" value="${esc(sess.date)}"></label>
         <span class="muted small">${sess.finishedAt && m === null ? 'Times not recorded' : `Started ${hhmm(sess.startedAt)}${sess.finishedAt ? ` · finished ${hhmm(sess.finishedAt)} · ${m} min` : ''}`}</span>
       </div>
-      ${exs.map((ex) => exHtml(sess, ex)).join('')}
+      <div class="exs">${exs.map((ex) => exHtml(sess, ex)).join('')}</div>
       <label class="snote">Workout note<textarea id="snote" rows="2" placeholder="How it felt, sleep, anything odd">${esc(sess.note || '')}</textarea></label>
       <button type="button" class="danger" id="del">Delete workout</button>`;
     scrollTo(0, y);
@@ -487,11 +485,10 @@ function renderSession(id) {
 
   const edited = (sess) => { sess.updatedAt = Date.now(); touched(); };
 
-  // The numbers shown in the editor (typed, stepped or suggested).
+  // The numbers in a row (typed or suggested).
   const read = (row) => {
     const r = parseNum($('.r', row).value);
-    const pressed = $('[data-rir][aria-pressed=true]', row);
-    return { w: parseNum($('.w', row).value), r: r === null ? null : Math.max(0, Math.round(r)), rir: pressed ? Number(pressed.dataset.rir) : null };
+    return { w: parseNum($('.w', row).value), r: r === null ? null : Math.max(0, Math.round(r)) };
   };
   const setOf = (sess, row) => {
     const entry = ensureEntry(sess, exOf(row.dataset.ex));
@@ -500,15 +497,15 @@ function renderSession(id) {
     return entry.sets[i];
   };
   // Saved as you type. While the workout is going, a set not logged yet is kept as a draft
-  // (done: false) until its button is tapped; in a finished workout typed numbers count at once.
+  // (done: false) until its check is tapped; in a finished workout typed numbers count at once.
   const keep = (sess, row, what) => {
     const st = setOf(sess, row);
     const v = read(row);
     if (what === 'w') st.w = v.w;
     if (what === 'r') { st.r = v.r; if (v.r !== null) st.w = v.w; } // the weight on screen belongs to these reps
-    if (what === 'rir') st.rir = v.rir;
     if (row.dataset.fresh && !sess.finishedAt && st.r !== null) st.done = false; else delete st.done;
     edited(sess);
+    row.className = `set ${rowLook(st, row.classList.contains('next'))}`; // no redraw: the field keeps its focus
   };
 
   app().oninput = (e) => {
@@ -535,72 +532,53 @@ function renderSession(id) {
     const sess = cur();
     if (!sess) return;
     const row = t.closest('.set');
+    const i = row ? Number(row.dataset.i) : null;
+    const stored = row ? (sess.entries?.[row.dataset.ex]?.sets[i] || {}) : null;
 
     if (t.dataset.open) {
-      if (ui.open === t.dataset.open) { ui.open = null; ui.active = null; } else activate(sess, exOf(t.dataset.open), sess.finishedAt ? null : undefined);
+      ui.open = ui.open === t.dataset.open ? null : t.dataset.open;
+      ui.panel = null;
       draw(true);
-    } else if (t.dataset.row) {
-      activate(sess, exOf(t.closest('.ex').dataset.ex), Number(t.dataset.row));
-      draw(true);
-    } else if (t.dataset.step) {
-      const input = $('.' + t.dataset.step, row);
-      const d = Number(t.dataset.d);
-      const now = parseNum(input.value);
-      if (t.dataset.step === 'w') {
-        const next = Math.max(0, Math.round(((now ?? 0) + d * 2.5) * 100) / 100);
-        input.value = next ? String(next) : '';
-      } else {
-        const ex = exOf(row.dataset.ex);
-        input.value = String(now === null ? (ex.min || 1) : Math.max(1, Math.round(now) + d));
-      }
-      input.classList.remove('need');
-      keep(sess, row, t.dataset.step);
-      drawBar();
-    } else if (t.dataset.rir !== undefined) {
-      const on = t.getAttribute('aria-pressed') === 'true';
-      for (const b of row.querySelectorAll('[data-rir]')) b.setAttribute('aria-pressed', 'false');
-      t.setAttribute('aria-pressed', String(!on));
-      keep(sess, row, 'rir');
-    } else if (t.dataset.fill !== undefined) {
-      const ref = previousSet(lastEntry(data, row.dataset.ex, sid), Number(row.dataset.i));
-      $('.w', row).value = ref.w ?? '';
-      $('.r', row).value = ref.r ?? '';
-      keep(sess, row, 'r');
-      drawBar();
+    } else if (t.dataset.panel !== undefined || (t.dataset.log !== undefined && isLogged(stored))) {
+      // the reps-left chip, or the check of a logged set: its strip (reps left, Clear)
+      ui.panel = ui.panel === i ? null : i;
+      draw(false);
     } else if (t.dataset.log !== undefined) {
       const v = read(row);
       if (v.r === null) { $('.r', row).classList.add('need'); toast('Add the reps first'); return; }
       const ex = exOf(row.dataset.ex);
       const st = setOf(sess, row);
-      const doing = !isLogged(st) && !sess.finishedAt; // a set done just now, not a correction
       Object.assign(st, v);
       delete st.done;
       edited(sess);
+      ui.panel = null;
       const more = firstOpenSet(ex, sess.entries[ex.id]);
       const nextId = more === -1 ? nextOpenExercise(exs, sess, ex.id) : ex.id;
-      if (doing && nextId) startRest(restSeconds(ex, exs.indexOf(ex))); // no rest after the last set of the day
-      if (sess.finishedAt) ui.active = null;
-      else if (more !== -1) activate(sess, ex, more);
-      else if (!doing) ui.active = null;
-      else if (nextId) activate(sess, exOf(nextId));
-      else { ui.open = null; ui.active = null; meta.rest = null; saveMeta(); }
+      if (!sess.finishedAt) {
+        if (nextId) startRest(restSeconds(ex, exs.indexOf(ex))); // no rest after the last set of the day
+        else { meta.rest = null; saveMeta(); }
+        if (more === -1) ui.open = nextId; // exercise complete: on to the next one with sets to do
+      }
       draw(true);
+    } else if (t.dataset.rir !== undefined) {
+      const st = setOf(sess, row);
+      const n = Number(t.dataset.rir);
+      st.rir = st.rir === n ? null : n;
+      edited(sess);
+      ui.panel = null;
+      draw(false);
     } else if (t.dataset.clear !== undefined) {
       const st = setOf(sess, row);
       Object.assign(st, { w: null, r: null, rir: null });
       delete st.done;
       edited(sess);
+      ui.panel = null;
       draw(false);
     } else if (t.dataset.addset || t.dataset.rmset) {
-      const ex = exOf(t.dataset.addset || t.dataset.rmset);
-      const entry = ensureEntry(sess, ex);
-      if (t.dataset.addset) {
-        entry.sets.push({ w: null, r: null, rir: null });
-        activate(sess, ex, sess.finishedAt ? null : entry.sets.length - 1);
-      } else {
-        entry.sets.pop();
-        if (ui.active !== null && ui.active >= setRows(ex, entry)) activate(sess, ex, sess.finishedAt ? null : undefined);
-      }
+      const entry = ensureEntry(sess, exOf(t.dataset.addset || t.dataset.rmset));
+      if (t.dataset.addset) entry.sets.push({ w: null, r: null, rir: null });
+      else entry.sets.pop();
+      ui.panel = null;
       edited(sess);
       draw(false);
     } else if (t.id === 'del') {
@@ -778,7 +756,19 @@ function renderSettings() {
         : `Connected. ${settings.path} doesn't exist yet; the first sync creates it.`;
     } catch (err) { result.textContent = err.message; }
   };
-  $('#forget').onclick = () => {
+  // Two taps, like Delete workout: the button sits next to Test connection and is easy to hit.
+  let forgetTimer = null;
+  const disarm = (t) => { clearTimeout(forgetTimer); delete t.dataset.armed; t.textContent = 'Forget token'; t.classList.remove('danger-fill'); };
+  $('#forget').onclick = (e) => {
+    const t = e.currentTarget;
+    if (!t.dataset.armed) {
+      t.dataset.armed = '1';
+      t.textContent = 'Tap again to forget token';
+      t.classList.add('danger-fill');
+      forgetTimer = setTimeout(() => disarm(t), 4000);
+      return;
+    }
+    disarm(t);
     settings.token = '';
     store.set('settings', settings);
     $('#sf').token.value = '';
@@ -820,9 +810,24 @@ function route() {
 }
 
 $('#status').onclick = () => { if (meta.lastError || !configured()) location.hash = '#/settings'; else sync(); };
-// Typing replaces the number instead of adding to it; the keyboard's Done closes it.
-document.addEventListener('focusin', (e) => { if (e.target.matches('.set input')) setTimeout(() => { try { e.target.select(); } catch { /* not selectable */ } }, 0); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('.set input, .note')) e.target.blur(); });
+// Typing replaces the number instead of adding to it, and the row stays in sight above the keyboard.
+document.addEventListener('focusin', (e) => {
+  if (!e.target.matches('.set input')) return;
+  const row = e.target.closest('.set');
+  setTimeout(() => { try { e.target.select(); } catch { /* not selectable */ } }, 0);
+  setTimeout(() => keepVisible(row), 350); // once the keyboard is up
+});
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', () => {
+    const a = document.activeElement;
+    if (a && a.matches('.set input')) keepVisible(a.closest('.set'));
+  });
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  if (e.target.matches('.set .w')) $('.r', e.target.closest('.set')).focus();
+  else if (e.target.matches('.set input, .note')) e.target.blur();
+});
 document.addEventListener('touchstart', () => {}, { passive: true }); // lets iOS show the pressed state of buttons
 addEventListener('hashchange', route);
 addEventListener('online', () => sync());

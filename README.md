@@ -1,6 +1,6 @@
 # Gym Log
 
-A small workout log for the phone. The home screen shows the next day of the rotation. In a workout one exercise is open at a time: each set starts from last time's numbers, plus and minus buttons change weight and reps without the keyboard, and one tap logs the set, starts the rest timer and moves on. Every exercise has a history list, and the log exports to CSV or JSON.
+A small workout log for the phone. The home screen shows the next day of the rotation. In a workout one exercise is open at a time, with one line per set: last time's numbers, kg, reps, reps left and a check. Each set starts from last time's numbers, so an unchanged set is one tap on the check, which starts the rest timer and moves on. Every exercise has a history list, and the log exports to CSV or JSON.
 
 - Works offline: everything is saved on the phone as you type.
 - Syncs to a JSON file in a **separate private repo** through the GitHub API when there is signal. This repo holds only the app code, never workout data.
