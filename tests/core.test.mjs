@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   mergeData, nextDay, closeStale, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN,
   doneSets, settleDrafts, setLook, rowView, suggestSet, firstOpenSet, nextOpenExercise, sessionProgress, restSeconds, clock, exerciseHistory,
+  loadOf, entryLoad, loadLabel, nextLoad, sessionExercises, knownExercises, findExercises, sameExercise, newExerciseId, takenIds,
+  addToPlan, removeFromPlan, setPlanLoad, isEmptyEntry,
 } from '../core.js';
 
 const s = (id, date, day, updatedAt, extra = {}) => ({ id, date, day, startedAt: updatedAt, finishedAt: updatedAt + 1, updatedAt, entries: {}, ...extra });
@@ -234,4 +236,158 @@ test('a logged set shows its own numbers and reps left in both kinds of workout'
   for (const finished of [false, true]) {
     assert.deepEqual(rowView(entry, 0, last([{ w: 45, r: 10, rir: 3 }]), finished), { w: 47.5, r: 8, rir: 1, look: 'logged' });
   }
+});
+
+// ---------- what a weight means
+
+const planEx = (plan, day, id) => plan.days[day].exercises.find((ex) => ex.id === id);
+
+test('squat and deadlift weights are per side, dumbbell lifts per hand and everything else total, until the user says otherwise', () => {
+  assert.equal(loadOf(planEx(DEFAULT_PLAN, 'B', 'squat')), 'side');
+  assert.equal(loadOf(planEx(DEFAULT_PLAN, 'B', 'rdl')), 'side');
+  assert.equal(loadOf(planEx(DEFAULT_PLAN, 'A', 'incline-db')), 'hand');
+  assert.equal(loadOf(planEx(DEFAULT_PLAN, 'C', 'curl')), 'hand');
+  assert.equal(loadOf(planEx(DEFAULT_PLAN, 'A', 'chest-press')), 'total');
+  assert.equal(loadOf({ id: 'db-row', name: 'Dumbbell Row', sets: 2 }), 'hand', 'a dumbbell lift nobody set up');
+  assert.equal(loadOf({ id: 'cable-fly', name: 'Cable Fly', sets: 2 }), 'total');
+  assert.equal(loadOf({ id: 'squat', name: 'Barbell Squat', sets: 3, load: 'total' }), 'total', 'the user\'s own choice wins');
+});
+
+test('a plan file written before weights had a meaning gets the same defaults', () => {
+  assert.equal(loadOf({ id: 'squat', name: 'Barbell Squat', sets: 3, min: 6, max: 10 }), 'side');
+  assert.equal(loadOf({ id: 'my-own-id', name: 'incline db press', sets: 2 }), 'hand', 'found by name when the id is the user\'s own');
+});
+
+test('tapping the label goes round total, per side, per hand and back to total', () => {
+  const seen = ['total'];
+  for (let i = 0; i < 3; i++) seen.push(nextLoad(seen[seen.length - 1]));
+  assert.deepEqual(seen.map(loadLabel), ['total', 'per side', 'per hand', 'total']);
+});
+
+test('a logged exercise keeps the meaning it was logged with when the plan changes later', () => {
+  const changed = setPlanLoad(DEFAULT_PLAN, 'squat', 'total', 5);
+  assert.equal(loadOf(planEx(changed, 'B', 'squat')), 'total');
+  assert.equal(entryLoad({ name: 'Barbell Squat', sets: [{ w: 60, r: 8 }], load: 'side' }, 'squat'), 'side');
+  assert.equal(entryLoad({ name: 'Barbell Squat', sets: [{ w: 60, r: 8 }] }, 'squat'), 'side', 'one saved before the field existed');
+  assert.equal(entryLoad({ name: 'Machine Chest Press', sets: [{ w: 45, r: 8 }] }, 'chest-press'), 'total');
+});
+
+test('the same exercise in two days means the same weight in both', () => {
+  const changed = setPlanLoad(DEFAULT_PLAN, 'curl', 'total', 77);
+  assert.deepEqual([planEx(changed, 'A', 'curl').load, planEx(changed, 'C', 'curl').load], ['total', 'total']);
+  assert.equal(changed.updatedAt, 77);
+  assert.equal(planEx(DEFAULT_PLAN, 'A', 'curl').load, 'hand', 'the built-in plan itself is never written to');
+  assert.equal(setPlanLoad(DEFAULT_PLAN, 'not-in-the-plan', 'side', 77), DEFAULT_PLAN, 'nothing to change, no new stamp');
+});
+
+test('the CSV says what each weight means', () => {
+  const data = { sessions: [s('1', '2026-12-01', 'B', 1, { entries: {
+    squat: { name: 'Barbell Squat', sets: [{ w: 60, r: 8, rir: 2 }] },
+    'leg-ext': { name: 'Leg Extension', sets: [{ w: 40, r: 12, rir: 1 }], load: 'total' },
+    rdl: { name: 'Romanian Deadlift', sets: [{ w: 100, r: 8, rir: 1 }], load: 'total' },
+  } })] };
+  const [head, ...rows] = toCsv(data, DEFAULT_PLAN).trim().split('\n').map((line) => line.split(','));
+  const col = head.indexOf('weight_is');
+  assert.deepEqual(rows.map((r) => `${r[2]}: ${r[col]}`), ['Barbell Squat: per side', 'Romanian Deadlift: total', 'Leg Extension: total']);
+});
+
+// ---------- added exercises
+
+const cable = { id: 'cable-fly', name: 'Cable Fly', sets: 2, min: 8, max: 12, load: 'total' };
+const cableEntry = (sets) => ({ name: 'Cable Fly', note: '', sets, load: 'total', min: 8, max: 12 });
+const blank = () => ({ w: null, r: null, rir: null });
+
+test('a plan edited on the phone is not undone by an older copy on the server', () => {
+  const server = { ...DEFAULT_PLAN, updatedAt: 10 };
+  const phone = addToPlan(server, 'A', cable, 20);
+  assert.ok(planEx(mergeData({ plan: phone }, { plan: server }).plan, 'A', 'cable-fly'));
+  assert.ok(planEx(mergeData({ plan: server }, { plan: phone }).plan, 'A', 'cable-fly'), 'whichever side holds it');
+});
+
+test('an exercise kept in a day is in that day from then on, and removing it takes it out again', () => {
+  const kept = addToPlan(DEFAULT_PLAN, 'A', cable, 20);
+  const ids = (plan, day) => plan.days[day].exercises.map((ex) => ex.id);
+  assert.deepEqual(ids(kept, 'A'), [...ids(DEFAULT_PLAN, 'A'), 'cable-fly'], 'after the day\'s own exercises');
+  assert.deepEqual(ids(kept, 'B'), ids(DEFAULT_PLAN, 'B'), 'the other days are as they were');
+  assert.equal(DEFAULT_PLAN.days.A.exercises.length, 8, 'the built-in plan itself is never written to');
+  assert.equal(addToPlan(kept, 'A', cable, 30), kept, 'keeping it twice does not add it twice');
+  const removed = removeFromPlan(kept, 'A', 'cable-fly', 40);
+  assert.deepEqual(ids(removed, 'A'), ids(DEFAULT_PLAN, 'A'));
+  assert.ok(removed.updatedAt > kept.updatedAt && kept.updatedAt > DEFAULT_PLAN.updatedAt, 'each edit is newer, so it reaches the other devices');
+});
+
+test('only an exercise added in the app is marked as removable from its day', () => {
+  const kept = addToPlan(DEFAULT_PLAN, 'A', cable, 20);
+  assert.deepEqual(kept.days.A.exercises.filter((ex) => ex.added).map((ex) => ex.id), ['cable-fly']);
+});
+
+test('a new exercise gets an id that no other exercise has', () => {
+  assert.equal(newExerciseId('Cable Fly', []), 'cable-fly');
+  assert.equal(newExerciseId('Cable Fly', ['cable-fly']), 'cable-fly-2');
+  assert.equal(newExerciseId('Cable Fly', ['cable-fly', 'cable-fly-2']), 'cable-fly-3');
+  assert.equal(newExerciseId('Pressé (45°)', []), 'presse-45');
+  assert.equal(newExerciseId('???', []), 'exercise');
+  assert.notEqual(newExerciseId('constructor', []), 'constructor', 'never a name every object already has');
+  assert.equal(newExerciseId('Cable Fly', []), newExerciseId('Cable Fly', []), 'the same every time');
+});
+
+test('ids used in the plan and in any workout, a deleted one too, count as taken', () => {
+  const data = { sessions: [s('1', '2026-12-01', 'A', 1, { deleted: true, entries: { 'cable-fly': cableEntry([blank()]) } })] };
+  const taken = takenIds(DEFAULT_PLAN, data);
+  assert.ok(taken.has('cable-fly') && taken.has('squat'));
+  assert.equal(newExerciseId('Cable fly', taken), 'cable-fly-2');
+});
+
+test('a typed name that is already a known exercise is that exercise, not a new one', () => {
+  const known = knownExercises(DEFAULT_PLAN, { sessions: [] });
+  assert.equal(sameExercise(known, '  biceps   CURL ').id, 'curl');
+  assert.equal(sameExercise(known, 'Biceps Curl Machine'), null);
+});
+
+test('typing part of a name finds the exercise, and ones already in the workout are left out', () => {
+  const known = knownExercises(DEFAULT_PLAN, { sessions: [] });
+  assert.deepEqual(findExercises(known, 'leg cur').map((ex) => ex.id), ['leg-curl']);
+  assert.deepEqual(findExercises(known, 'CURL', ['curl']).map((ex) => ex.id), ['leg-curl']);
+  assert.equal(findExercises(known, '').length, known.length, 'nothing typed yet: everything can be picked');
+});
+
+test('an exercise that is in no day can still be picked once it has been logged', () => {
+  const data = { sessions: [s('1', '2026-12-01', 'A', 1, { entries: { 'cable-fly': { ...cableEntry([{ w: 15, r: 12, rir: 1 }]), load: 'side' } } })] };
+  const found = knownExercises(DEFAULT_PLAN, data).find((ex) => ex.id === 'cable-fly');
+  assert.deepEqual([found.name, found.min, found.max, found.load, found.days.length], ['Cable Fly', 8, 12, 'side', 0]);
+  assert.deepEqual(knownExercises(DEFAULT_PLAN, data).find((ex) => ex.id === 'curl').days, ['A', 'C']);
+});
+
+test('a workout shows an exercise logged in it that its day does not have, after the day\'s own', () => {
+  const session = { day: 'A', entries: { 'cable-fly': cableEntry([{ w: 15, r: 12, rir: 1 }, blank()]), 'chest-press': full(press) } };
+  const list = sessionExercises(DEFAULT_PLAN, session);
+  assert.deepEqual(list.map((ex) => ex.id), [...dayA.map((ex) => ex.id), 'cable-fly']);
+  const added = list[list.length - 1];
+  assert.deepEqual([added.name, added.sets, added.min, added.max, added.load], ['Cable Fly', 2, 8, 12, 'total']);
+});
+
+test('an added exercise counts like any other: progress, what comes next, the hint and its history', () => {
+  const session = s('1', '2026-12-01', 'A', 1, { finishedAt: null, entries: { 'cable-fly': cableEntry([{ w: 15, r: 12, rir: 1 }, blank()]) } });
+  const list = sessionExercises(DEFAULT_PLAN, session);
+  const planned = dayA.reduce((n, ex) => n + ex.sets, 0);
+  assert.deepEqual(sessionProgress(session, list), { done: 1, total: planned + 2 });
+  assert.equal(nextOpenExercise(list, session, dayA[dayA.length - 1].id), 'cable-fly');
+  const history = exerciseHistory({ sessions: [session] }, 'cable-fly');
+  assert.equal(history.length, 1);
+  assert.match(hint(list[list.length - 1], history[0]), /beat last time's reps/);
+  assert.ok(restSeconds(list[list.length - 1], list.length - 1) > 0);
+});
+
+test('a finished workout does not list an exercise that was added to its day later and never done in it', () => {
+  const kept = addToPlan(DEFAULT_PLAN, 'A', cable, 20);
+  const ids = (session) => sessionExercises(kept, session).map((ex) => ex.id);
+  assert.ok(!ids(s('old', '2026-11-01', 'A', 1)).includes('cable-fly'));
+  assert.ok(ids(s('new', '2026-12-01', 'A', 30, { finishedAt: null })).includes('cable-fly'), 'a workout in progress has it to do');
+  assert.ok(ids(s('did', '2026-12-02', 'A', 40, { entries: { 'cable-fly': cableEntry([{ w: 15, r: 12, rir: 1 }]) } })).includes('cable-fly'));
+});
+
+test('an exercise counts as empty only while no weight or reps are in any of its sets', () => {
+  assert.equal(isEmptyEntry(cableEntry([blank(), blank()])), true);
+  assert.equal(isEmptyEntry(cableEntry([blank(), { w: 15, r: null, rir: null }])), false, 'a typed weight is not thrown away');
+  assert.equal(isEmptyEntry(cableEntry([{ w: null, r: 12, rir: null, done: false }])), false);
 });

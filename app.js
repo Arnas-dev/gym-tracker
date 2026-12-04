@@ -3,6 +3,8 @@ import {
   lastEntry, formatSets, hint, toCsv, utf8ToB64, b64ToUtf8, sameContent,
   isLogged, previousSet, setRows, firstOpenSet, nextOpenExercise, sessionProgress,
   restSeconds, clock, exerciseHistory, settleDrafts, has, setLook, rowView,
+  LOADS, loadLabel, nextLoad, defaultLoad, loadOf, entryLoad, isEmptyEntry, sessionExercises, knownExercises,
+  findExercises, sameExercise, newExerciseId, takenIds, addToPlan, removeFromPlan, setPlanLoad,
 } from './core.js';
 
 // ---------- storage (prefixed: every repo on this github.io origin shares localStorage)
@@ -25,6 +27,10 @@ const configured = () => !!(settings.owner && settings.repo && settings.token);
 const save = () => store.set('data', data);
 const saveMeta = () => store.set('meta', meta);
 const getSession = (id) => (data.sessions || []).find((s) => s.id === id);
+// A plan edit made here is stamped with the time, and the newest plan wins a sync. A phone that has
+// never synced has not seen the plan on the server, so its edits get no newer stamp and the server's plan wins.
+const planStamp = () => (meta.lastSync ? Date.now() : (plan().updatedAt || 0));
+const changePlan = (next) => { if (next !== plan()) data.plan = next; };
 
 function touched() {
   edits++;
@@ -217,14 +223,7 @@ function openSession() {
   return liveSessions(data).filter((s) => !s.finishedAt).pop();
 }
 
-function exercisesFor(s) {
-  const p = plan();
-  const list = [...(p.days[s.day]?.exercises || [])];
-  for (const id of Object.keys(s.entries || {})) {
-    if (!list.some((e) => e.id === id)) list.push({ id, name: s.entries[id].name || id, sets: s.entries[id].sets.length, min: 0, max: 0 });
-  }
-  return list;
-}
+const exercisesFor = (s) => sessionExercises(plan(), s);
 
 // ---------- home
 function renderHome() {
@@ -282,18 +281,22 @@ function startDay(day) {
 // ---------- session
 // What is open on screen. Never saved with the log: opening a card is not an edit.
 // `panel` is the set whose reps-left strip was opened by hand (null: the strip sits under the next set to do).
-let ui = { sid: null, open: null, panel: null, armed: false };
+// `add` is the "Add exercise" panel while it is open (null: closed).
+let ui = { sid: null, open: null, panel: null, armed: false, add: null };
 let armTimer = null;
 
+const blankSets = (n) => Array.from({ length: n }, () => ({ w: null, r: null, rir: null }));
+
+// An entry remembers what its weights mean, so a later change of the plan never rewrites this workout.
 function ensureEntry(s, ex) {
   s.entries = s.entries || {};
-  if (!s.entries[ex.id]) {
-    s.entries[ex.id] = { name: ex.name, note: '', sets: Array.from({ length: ex.sets }, () => ({ w: null, r: null, rir: null })) };
-  }
+  if (!s.entries[ex.id]) s.entries[ex.id] = { name: ex.name, note: '', sets: blankSets(ex.sets), load: loadOf(ex) };
   return s.entries[ex.id];
 }
 
 const leftText = (rir) => (rir === 4 ? '4+' : String(rir));
+// Beside a list of sets: nothing for a plain total, so logs without the field read as they always did.
+const loadNote = (load) => (load === 'total' ? '' : loadLabel(load));
 
 function stripHtml(st, n) {
   const chips = [0, 1, 2, 3, 4].map((k) => `<button type="button" data-rir="${k}" aria-pressed="${st.rir === k}" aria-label="${k === 4 ? '4 or more' : k} reps left">${leftText(k)}</button>`).join('');
@@ -302,7 +305,8 @@ function stripHtml(st, n) {
 }
 
 // One line per set: number, last time, kg, reps, reps left, check.
-function rowHtml(s, ex, entry, i, last, next, strip) {
+// `was` is what last time's weight meant, when that is not what it means today.
+function rowHtml(s, ex, entry, i, last, next, strip, was) {
   const st = (entry && entry.sets[i]) || {};
   const v = rowView(entry, i, last, !!s.finishedAt);
   const logged = v.look === 'logged';
@@ -310,7 +314,7 @@ function rowHtml(s, ex, entry, i, last, next, strip) {
   const n = i + 1;
   return `<div class="set ${v.look}${i === next ? ' next' : ''}" data-ex="${esc(ex.id)}" data-i="${i}"${logged ? '' : ' data-fresh="1"'}>
     <span class="n">${n}</span>
-    <span class="prev">${ref ? `${esc(has(ref.w) ? ref.w : 'BW')}×${esc(ref.r)}${has(ref.rir) ? `<small>${leftText(ref.rir)} left</small>` : ''}` : '–'}</span>
+    <span class="prev">${ref ? `${esc(has(ref.w) ? ref.w : 'BW')}×${esc(ref.r)}${has(ref.w) && was ? `<small>${was}</small>` : ''}${has(ref.rir) ? `<small>${leftText(ref.rir)} left</small>` : ''}` : '–'}</span>
     <input class="w" inputmode="decimal" autocomplete="off" enterkeyhint="next" placeholder="kg" value="${v.w ?? ''}" aria-label="Set ${n} weight in kg">
     <input class="r" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done" placeholder="${ex.max ? `${ex.min}–${ex.max}` : 'reps'}" value="${v.r ?? ''}" aria-label="Set ${n} reps">
     <button type="button" class="left" data-panel aria-expanded="${strip}" aria-label="Set ${n} reps left${has(st.rir) ? `: ${leftText(st.rir)}` : ''}">${has(st.rir) ? leftText(st.rir) : '–'}</button>
@@ -333,20 +337,60 @@ function exHtml(s, ex) {
   if (!isOpen) return `<section class="ex" data-ex="${esc(ex.id)}">${head}</section>`;
   const last = lastEntry(data, ex.id, s.id);
   const strip = ui.panel !== null ? ui.panel : next; // one strip at a time
+  const load = entry ? entryLoad(entry, ex.id) : loadOf(ex);
+  const lastLoad = last ? entryLoad(last.entry, ex.id) : load;
+  // Taking an exercise out again: one added to this workout only while nothing is typed in it,
+  // one that was kept in the day at any time (what is logged of it stays in this workout).
+  const remove = ex.added ? `<button type="button" class="link quiet" data-unkeep="${esc(ex.id)}">Remove from Day ${esc(s.day)}</button>`
+    : ex.extra && isEmptyEntry(entry) ? `<button type="button" class="link quiet" data-remove="${esc(ex.id)}">Remove from this workout</button>` : '';
   return `<section class="ex open" data-ex="${esc(ex.id)}">${head}
     <div class="ex-body">
       ${ex.note || done ? `<p class="plan-note">${esc([done ? range(ex) : '', ex.note].filter(Boolean).join(' · '))}</p>` : ''}
       <p class="hint">${esc(hint(ex, last))}</p>
       ${last ? `<a class="last" href="#/x/${encodeURIComponent(ex.id)}"><span>Last time · ${esc(niceDate(last.session.date))}${last.entry.note ? ` · ${esc(last.entry.note)}` : ''}</span>${CHEV}</a>` : ''}
-      <div class="cols" aria-hidden="true"><span>Set</span><span>Last</span><span>kg</span><span>Reps</span><span>Left</span><span></span></div>
-      ${Array.from({ length: rows }, (_, i) => rowHtml(s, ex, entry, i, last, next, i === strip)).join('')}
+      <div class="cols"><span>Set</span><span>Last</span>
+        <button type="button" class="unit" data-load="${esc(ex.id)}" aria-label="${esc(ex.name)}: the weight is ${loadLabel(load)}. Tap to change">kg <b>${loadLabel(load)}</b></button>
+        <span>Reps</span><span>Left</span><span></span></div>
+      ${Array.from({ length: rows }, (_, i) => rowHtml(s, ex, entry, i, last, next, i === strip, lastLoad === load ? '' : loadLabel(lastLoad))).join('')}
       <div class="ex-tools">
         <button type="button" class="link" data-addset="${esc(ex.id)}">+ set</button>
         ${entry && entry.sets.length > 1 ? `<button type="button" class="link" data-rmset="${esc(ex.id)}">− set</button>` : ''}
         <input class="note" data-note="${esc(ex.id)}" placeholder="Note (machine, seat…)" value="${esc(entry?.note || '')}" aria-label="${esc(ex.name)} note">
       </div>
+      ${remove}
     </div>
   </section>`;
+}
+
+// ----- "Add exercise": a row at the end of the workout that opens into a small form
+const addLoad = (a) => a.load || defaultLoad(null, a.name);
+
+function pickListHtml(exs) {
+  const a = ui.add;
+  if (a.pick) return '';
+  const known = knownExercises(plan(), data);
+  const found = findExercises(known, a.name, exs.map((ex) => ex.id));
+  const isNew = a.name.trim() && !sameExercise(known, a.name);
+  return `${found.slice(0, 5).map((ex) => `<button type="button" class="pick" data-pick="${esc(ex.id)}">
+      <strong>${esc(ex.name)}</strong><span class="sub">${esc([ex.days.length ? `Day ${ex.days.join(', ')}` : 'Not in a day', loadNote(ex.load)].filter(Boolean).join(' · '))}</span></button>`).join('')}
+    ${found.length > 5 ? `<p class="muted small">${found.length - 5} more: type to find them</p>` : ''}
+    ${isNew ? `<p class="muted small">${found.length ? `Or add “${esc(a.name.trim())}” as a new exercise` : `“${esc(a.name.trim())}” will be a new exercise`}</p>` : ''}`;
+}
+
+function addHtml(s, exs) {
+  const a = ui.add;
+  if (!a) return '<div class="addx"><button type="button" class="addrow" data-add>+ Add exercise</button></div>';
+  const num = (id, label, v) => `<label>${label}<input id="${id}" class="num" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done" value="${v || ''}"></label>`;
+  return `<div class="addx"><div class="addp" role="group" aria-label="Add exercise">
+    <input id="aname" autocomplete="off" autocapitalize="words" autocorrect="off" enterkeyhint="done" placeholder="Search, or type a new exercise" value="${esc(a.name)}" aria-label="Exercise name">
+    <div id="alist" class="alist">${pickListHtml(exs)}</div>
+    <div class="arow">${num('asets', 'Sets', a.sets)}${num('amin', 'Reps from', a.min)}${num('amax', 'to', a.max)}</div>
+    <div class="aload"><span class="lab">The weight is</span>
+      <span class="seg" id="aload" role="group" aria-label="The weight is">${LOADS.map((l) => `<button type="button" data-aload="${l}" aria-pressed="${addLoad(a) === l}">${loadLabel(l)}</button>`).join('')}</span></div>
+    <button type="button" class="switch-row" id="akeep" role="switch" aria-checked="${a.keep}">
+      <span>Keep in Day ${esc(s.day)} from now on<span class="sub">Off: only in this workout</span></span><span class="switch"></span></button>
+    <div class="tools"><button type="button" data-addcancel>Cancel</button><button type="button" class="primary" data-adddo>Add</button></div>
+  </div></div>`;
 }
 
 // ----- rest timer: lives in meta so it survives a reload; never touches the log
@@ -451,10 +495,10 @@ function keepVisible(row) {
 function renderSession(id) {
   const s = getSession(id);
   if (!s || s.deleted) { location.hash = '#/'; return; }
-  const exs = exercisesFor(s);
+  let exs = exercisesFor(s);
   const title = plan().days[s.day]?.title || '';
   chrome(`Day ${s.day}${title ? ` · ${title}` : ''}`, '#/');
-  if (ui.sid !== id) ui = { sid: id, open: s.finishedAt ? null : nextOpenExercise(exs, s, null), panel: null, armed: false };
+  if (ui.sid !== id) ui = { sid: id, open: s.finishedAt ? null : nextOpenExercise(exs, s, null), panel: null, armed: false, add: null };
   ui.armed = false;
 
   const sid = s.id;
@@ -463,6 +507,8 @@ function renderSession(id) {
 
   const draw = (reveal) => {
     const sess = cur();
+    exs = exercisesFor(sess); // exercises can be added and removed while the workout is open
+    if (!exOf(ui.open)) ui.open = null;
     const m = minutes(sess);
     const y = scrollY;
     app().innerHTML = `
@@ -470,7 +516,7 @@ function renderSession(id) {
         <label class="date">Date <input type="date" id="sdate" value="${esc(sess.date)}"></label>
         <span class="muted small">${sess.finishedAt && m === null ? 'Times not recorded' : `Started ${hhmm(sess.startedAt)}${sess.finishedAt ? ` · finished ${hhmm(sess.finishedAt)} · ${m} min` : ''}`}</span>
       </div>
-      <div class="exs">${exs.map((ex) => exHtml(sess, ex)).join('')}</div>
+      <div class="exs">${exs.map((ex) => exHtml(sess, ex)).join('')}${addHtml(sess, exs)}</div>
       <label class="snote">Workout note<textarea id="snote" rows="2" placeholder="How it felt, sleep, anything odd">${esc(sess.note || '')}</textarea></label>
       <button type="button" class="danger" id="del">Delete workout</button>`;
     scrollTo(0, y);
@@ -480,6 +526,13 @@ function renderSession(id) {
   draw(true);
 
   const edited = (sess) => { sess.updatedAt = Date.now(); touched(); };
+  // Two taps for anything that removes: the first one asks, and the question goes away by itself.
+  const arm = (t, text) => {
+    const was = t.textContent;
+    t.dataset.armed = '1';
+    t.textContent = text;
+    setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = was; } }, 4000);
+  };
 
   // The numbers in a row (typed or suggested).
   const read = (row) => {
@@ -513,6 +566,20 @@ function renderSession(id) {
       t.classList.remove('need');
       keep(sess, row, t.classList.contains('w') ? 'w' : 'r');
       drawBar();
+      return;
+    }
+    if (ui.add && t.closest('.addp')) { // the form is not part of the log until Add is tapped
+      const a = ui.add;
+      if (t.id === 'aname') {
+        t.classList.remove('need');
+        if (a.pick) a.load = null; // typing on after a pick: a different exercise
+        a.name = t.value;
+        a.pick = null;
+        $('#alist').innerHTML = pickListHtml(exs); // only the list: the field keeps its focus
+        for (const b of $('#aload').children) b.setAttribute('aria-pressed', String(b.dataset.aload === addLoad(a)));
+      } else if (t.id === 'asets') a.sets = parseNum(t.value);
+      else if (t.id === 'amin') a.min = parseNum(t.value);
+      else if (t.id === 'amax') a.max = parseNum(t.value);
       return;
     }
     if (t.dataset.note) ensureEntry(sess, exOf(t.dataset.note)).note = t.value;
@@ -577,6 +644,66 @@ function renderSession(id) {
       ui.panel = null;
       edited(sess);
       draw(false);
+    } else if (t.dataset.load) {
+      // What the weight means. In a workout in progress it holds for the exercise from now on;
+      // in a finished one it only corrects that workout's own record.
+      const ex = exOf(t.dataset.load);
+      const entry = ensureEntry(sess, ex);
+      entry.load = nextLoad(entryLoad(entry, ex.id));
+      if (!sess.finishedAt) changePlan(setPlanLoad(plan(), ex.id, entry.load, planStamp()));
+      edited(sess);
+      draw(false);
+    } else if (t.dataset.add !== undefined) {
+      ui.add = { name: '', pick: null, sets: 2, min: 8, max: 12, load: null, keep: false };
+      draw(false);
+      $('#aname').focus();
+    } else if (t.dataset.addcancel !== undefined) {
+      ui.add = null;
+      draw(false);
+    } else if (t.dataset.pick) {
+      const k = knownExercises(plan(), data).find((x) => x.id === t.dataset.pick);
+      ui.add = { ...ui.add, name: k.name, pick: k.id, sets: k.sets || 2, min: k.min || 0, max: k.max || 0, load: k.load };
+      draw(false);
+    } else if (t.dataset.aload) {
+      ui.add.load = t.dataset.aload;
+      draw(false);
+    } else if (t.id === 'akeep') {
+      ui.add.keep = !ui.add.keep;
+      t.setAttribute('aria-checked', String(ui.add.keep));
+    } else if (t.dataset.adddo !== undefined) {
+      const a = ui.add;
+      const name = a.name.trim().replace(/\s+/g, ' ');
+      if (!name) { $('#aname').classList.add('need'); toast('Name the exercise first'); return; }
+      const known = knownExercises(plan(), data);
+      const k = (a.pick && known.find((x) => x.id === a.pick)) || sameExercise(known, name);
+      ui.add = null;
+      ui.panel = null;
+      if (k && exOf(k.id)) { // already here: open it instead of adding it twice
+        ui.open = k.id;
+        toast(`${k.name} is already in this workout`);
+        draw(true);
+        return;
+      }
+      const count = Math.min(10, Math.max(1, Math.round(a.sets || 2)));
+      const min = Math.max(0, Math.round(a.min || 0));
+      const max = Math.max(min, Math.round(a.max || 0));
+      const ex = { id: k ? k.id : newExerciseId(name, takenIds(plan(), data)), name: k ? k.name : name, sets: count, min, max, load: addLoad(a) };
+      sess.entries = sess.entries || {};
+      sess.entries[ex.id] = { name: ex.name, note: '', sets: blankSets(count), load: ex.load, min, max };
+      if (a.keep) changePlan(addToPlan(plan(), sess.day, { ...ex, ...(k && k.note ? { note: k.note } : {}), ...(k && k.rest ? { rest: k.rest } : {}) }, planStamp()));
+      edited(sess);
+      ui.open = ex.id;
+      toast(a.keep ? `Added and kept in Day ${sess.day}` : 'Added to this workout');
+      draw(true);
+    } else if (t.dataset.remove || t.dataset.unkeep) {
+      const exId = t.dataset.remove || t.dataset.unkeep;
+      if (t.dataset.remove && !isEmptyEntry(sess.entries?.[exId])) { toast('Clear its numbers first'); draw(false); return; } // typed since the row was drawn
+      if (!t.dataset.armed) { arm(t, 'Tap again to remove'); return; }
+      if (t.dataset.unkeep) changePlan(removeFromPlan(plan(), sess.day, exId, planStamp()));
+      // nothing typed is thrown away: an exercise with numbers in it stays in this workout
+      if (sess.entries && sess.entries[exId] && isEmptyEntry(sess.entries[exId])) { delete sess.entries[exId]; sess.updatedAt = Date.now(); }
+      touched();
+      draw(false);
     } else if (t.id === 'del') {
       if (t.dataset.armed) {
         sess.deleted = true;
@@ -584,11 +711,7 @@ function renderSession(id) {
         touched();
         sync();
         location.hash = '#/';
-      } else {
-        t.dataset.armed = '1';
-        t.textContent = 'Tap again to delete';
-        setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = 'Delete workout'; } }, 4000);
-      }
+      } else arm(t, 'Tap again to delete');
     }
   };
 
@@ -639,26 +762,14 @@ function renderSession(id) {
 }
 
 // ---------- exercise history
-function allExercises() {
-  const p = plan();
-  const seen = new Map();
-  for (const d of [...new Set([...p.rotation, ...Object.keys(p.days)])]) {
-    for (const ex of p.days[d]?.exercises || []) {
-      if (seen.has(ex.id)) seen.get(ex.id).days.push(d); else seen.set(ex.id, { ...ex, days: [d] });
-    }
-  }
-  for (const s of liveSessions(data)) {
-    for (const [id, e] of Object.entries(s.entries || {})) if (!seen.has(id)) seen.set(id, { id, name: e.name || id, sets: 0, min: 0, max: 0, days: [] });
-  }
-  return [...seen.values()];
-}
+const allExercises = () => knownExercises(plan(), data);
 
 function renderExercises() {
   chrome('Exercise history', '#/');
   app().innerHTML = `<div class="list">${allExercises().map((ex) => {
     const last = lastEntry(data, ex.id, null);
     return `<a class="hist" href="#/x/${encodeURIComponent(ex.id)}">
-      <span><strong>${esc(ex.name)}</strong><span class="sub">${last ? `${esc(niceDate(last.session.date))} · ${esc(formatSets(last.entry))}` : 'Not logged yet'}</span></span>
+      <span><strong>${esc(ex.name)}</strong><span class="sub">${last ? esc([niceDate(last.session.date), formatSets(last.entry), loadNote(entryLoad(last.entry, ex.id))].filter(Boolean).join(' · ')) : 'Not logged yet'}</span></span>
       <span class="side">${CHEV}</span></a>`;
   }).join('')}</div>`;
 }
@@ -668,11 +779,14 @@ function renderExercise(id, from) {
   if (!ex) { location.hash = '#/x'; return; }
   chrome(ex.name, from.startsWith('#/s/') ? from : '#/x');
   const list = exerciseHistory(data, id);
+  // Each time says what its weights meant, unless the exercise has only ever been a plain total.
+  const loads = list.map((h) => entryLoad(h.entry, id));
+  const plain = ex.load === 'total' && loads.every((l) => l === 'total');
   app().innerHTML = `
-    <p class="muted small">${esc([ex.days.length ? `Day ${ex.days.join(', ')}` : '', ex.sets ? range(ex) : '', ex.note].filter(Boolean).join(' · '))}</p>
+    <p class="muted small">${esc([ex.days.length ? `Day ${ex.days.join(', ')}` : '', ex.sets ? range(ex) : '', `kg ${loadLabel(ex.load)}`, ex.note].filter(Boolean).join(' · '))}</p>
     <p class="hint">${esc(hint(ex, list[0] || null))}</p>
-    <div class="list">${list.length ? list.slice(0, 100).map((h) => `<a class="hist tall" href="#/s/${esc(h.session.id)}">
-      <span class="when">${esc(niceDate(h.session.date))} · Day ${esc(h.session.day)}</span>
+    <div class="list">${list.length ? list.slice(0, 100).map((h, i) => `<a class="hist tall" href="#/s/${esc(h.session.id)}">
+      <span class="when">${esc(niceDate(h.session.date))} · Day ${esc(h.session.day)}${plain ? '' : ` · ${loadLabel(loads[i])}`}</span>
       <strong class="sets">${esc(formatSets(h.entry))}</strong>
       ${h.entry.note ? `<span class="sub">${esc(h.entry.note)}</span>` : ''}</a>`).join('') : '<p class="muted">Nothing logged yet.</p>'}</div>`;
 }
@@ -807,22 +921,26 @@ function route() {
 
 $('#status').onclick = () => { if (meta.lastError || !configured()) location.hash = '#/settings'; else sync(); };
 // Typing replaces the number instead of adding to it, and the row stays in sight above the keyboard.
+// In the "Add exercise" form the name field goes to the top, so the matches under it show above the keyboard.
+const inSight = (el) => {
+  if (el.id === 'aname') scrollBy(0, el.getBoundingClientRect().top - visibleBand().top);
+  else keepVisible(el.closest('.set, .arow'));
+};
 document.addEventListener('focusin', (e) => {
-  if (!e.target.matches('.set input')) return;
-  const row = e.target.closest('.set');
-  setTimeout(() => { try { e.target.select(); } catch { /* not selectable */ } }, 0);
-  setTimeout(() => keepVisible(row), 350); // once the keyboard is up
+  if (!e.target.matches('.set input, .addp input')) return;
+  if (e.target.id !== 'aname') setTimeout(() => { try { e.target.select(); } catch { /* not selectable */ } }, 0);
+  setTimeout(() => { if (document.activeElement === e.target) inSight(e.target); }, 350); // once the keyboard is up
 });
 if (window.visualViewport) {
   visualViewport.addEventListener('resize', () => {
     const a = document.activeElement;
-    if (a && a.matches('.set input')) keepVisible(a.closest('.set'));
+    if (a && a.matches('.set input, .addp input')) inSight(a);
   });
 }
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
   if (e.target.matches('.set .w')) $('.r', e.target.closest('.set')).focus();
-  else if (e.target.matches('.set input, .note')) e.target.blur();
+  else if (e.target.matches('.set input, .note, .addp input')) e.target.blur();
 });
 document.addEventListener('touchstart', () => {}, { passive: true }); // lets iOS show the pressed state of buttons
 addEventListener('hashchange', route);

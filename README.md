@@ -5,6 +5,9 @@ A small workout log for the phone. The home screen shows the next day of the rot
 - Works offline: everything is saved on the phone as you type.
 - Syncs to a JSON file in a **separate private repo** through the GitHub API when there is signal. This repo holds only the app code, never workout data.
 - The plan (days, exercises, sets, rep ranges) is read from the data file; the copy in `core.js` is the fallback.
+- The kg heading of an exercise says what its weight means: total, per side (the plates on one side of a bar) or per hand (one dumbbell). Tap it to change it for that exercise from then on; every logged exercise keeps the meaning it was logged with (`load` in the data file, also a `weight_is` column in the CSV).
+- **+ Add exercise** at the end of a workout adds one from the plan or the log, or a new one by name. It stays in that workout only unless "Keep in Day X from now on" is switched on, which adds it to that day in the plan. An exercise added this way can be removed again in the app.
+- A plan change made in the app is stamped with the time and the newest plan wins a sync, so when you edit the plan in the data file by hand, set `plan.updatedAt` to a newer time (milliseconds) or sync the phone first.
 - Rest after a set is 2:30 for the first two exercises of a day and 1:15 for the rest; an exercise in the plan can set its own with `"rest": <seconds>`. The timer can be switched off in Settings.
 
 ## Set up on an iPhone
