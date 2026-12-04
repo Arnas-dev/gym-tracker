@@ -75,8 +75,10 @@ export function closeStale(data, now, hours = 6) {
     if (s.deleted || s.finishedAt) continue;
     const lastEdit = s.updatedAt || s.startedAt || 0;
     if (now - lastEdit < hours * 3600000) continue;
+    settleDrafts(s);
     const sets = Object.values(s.entries || {}).reduce((n, e) => n + doneSets(e).length, 0);
-    if (sets) { s.finishedAt = lastEdit; dropDrafts(s); } else s.deleted = true;
+    if (sets) s.finishedAt = lastEdit;
+    else s.deleted = true;
     s.updatedAt = now;
     changed = true;
   }
@@ -109,13 +111,15 @@ export function isLogged(set) {
   return !!set && has(set.r) && set.done !== false;
 }
 
-// Empties the sets that were filled in but never logged. Used when a workout is closed.
-export function dropDrafts(session) {
+// When a workout is closed, numbers that were typed but not logged count as sets
+// (nothing typed is ever thrown away), so a closed workout holds no flags.
+// Returns true when there were any.
+export function settleDrafts(session) {
+  let changed = false;
   for (const e of Object.values((session && session.entries) || {})) {
-    for (const st of e.sets || []) {
-      if (st.done === false) { st.w = null; st.r = null; st.rir = null; delete st.done; }
-    }
+    for (const st of e.sets || []) if ('done' in st) { delete st.done; changed = true; }
   }
+  return changed;
 }
 
 export function doneSets(entry) {

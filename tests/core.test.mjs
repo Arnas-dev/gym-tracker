@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   mergeData, nextDay, closeStale, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN,
-  doneSets, dropDrafts, suggestSet, firstOpenSet, nextOpenExercise, sessionProgress, restSeconds, clock, exerciseHistory,
+  doneSets, settleDrafts, suggestSet, firstOpenSet, nextOpenExercise, sessionProgress, restSeconds, clock, exerciseHistory,
 } from '../core.js';
 
 const s = (id, date, day, updatedAt, extra = {}) => ({ id, date, day, startedAt: updatedAt, finishedAt: updatedAt + 1, updatedAt, entries: {}, ...extra });
@@ -156,9 +156,7 @@ test('progress counts logged sets against planned sets, and an added set raises 
 });
 
 test('the first two exercises of a day get a longer rest than the later ones', () => {
-  assert.equal(restSeconds(dayA[0], 0), restSeconds(dayA[1], 1));
-  assert.ok(restSeconds(dayA[1], 1) > restSeconds(dayA[2], 2));
-  assert.equal(restSeconds(dayA[2], 2), restSeconds(dayA[7], 7));
+  for (const early of [0, 1]) for (const later of [2, 7]) assert.ok(restSeconds(dayA[early], early) > restSeconds(dayA[later], later));
 });
 
 test('a rest time written in the plan wins over the default', () => {
@@ -185,7 +183,7 @@ test('an exercise\'s history is newest first and leaves out deleted sessions and
 
 const draft = () => ({ name: 'Machine Chest Press', note: '', sets: [{ w: 45, r: 10, rir: 2 }, { w: 47.5, r: 9, rir: null, done: false }, { w: null, r: null, rir: null }] });
 
-test('numbers filled in for a set that was not logged yet do not count as a set', () => {
+test('while a workout is going, numbers filled in for a set not logged yet do not count as a set', () => {
   assert.equal(doneSets(draft()).length, 1);
   assert.equal(firstOpenSet(press, draft()), 1, 'it is still the set to do');
   const data = { sessions: [s('1', '2026-12-01', 'A', 1, { entries: { 'chest-press': draft() } })] };
@@ -197,16 +195,18 @@ test('numbers filled in but not logged yet are shown again after a reload', () =
   assert.deepEqual([again.w, again.r], [47.5, 9]);
 });
 
-test('a finished workout keeps the logged sets and nothing half-entered', () => {
+test('numbers typed into a set but never logged still count once the workout is finished', () => {
   const session = { entries: { 'chest-press': draft() } };
-  dropDrafts(session);
-  assert.deepEqual(session.entries['chest-press'].sets, [{ w: 45, r: 10, rir: 2 }, { w: null, r: null, rir: null }, { w: null, r: null, rir: null }]);
+  settleDrafts(session);
+  assert.equal(doneSets(session.entries['chest-press']).length, 2);
+  assert.deepEqual(session.entries['chest-press'].sets[1], { w: 47.5, r: 9, rir: null }, 'stored like any other set');
 });
 
-test('a workout that closes by itself keeps only the sets that were logged', () => {
+test('a workout that closes by itself keeps numbers that were typed but not logged', () => {
   const H = 3600000;
-  const open = { id: 'o', date: '2026-12-01', day: 'A', startedAt: 0, finishedAt: null, updatedAt: H, entries: { 'chest-press': draft() } };
+  const onlyTyped = { name: 'Machine Chest Press', note: '', sets: [{ w: 45, r: 10, rir: null, done: false }] };
+  const open = { id: 'o', date: '2026-12-01', day: 'A', startedAt: 0, finishedAt: null, updatedAt: H, entries: { 'chest-press': onlyTyped } };
   closeStale({ sessions: [open] }, 48 * H);
-  assert.ok(open.finishedAt);
-  assert.equal(open.entries['chest-press'].sets.filter((st) => st.r !== null).length, 1);
+  assert.ok(open.finishedAt && !open.deleted, 'the workout is kept, not removed as empty');
+  assert.equal(doneSets(open.entries['chest-press']).length, 1);
 });

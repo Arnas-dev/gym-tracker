@@ -2,7 +2,7 @@ import {
   DEFAULT_PLAN, emptyData, mergeData, liveSessions, nextDay, closeStale, parseNum, doneSets,
   lastEntry, formatSets, hint, toCsv, utf8ToB64, b64ToUtf8, sameContent,
   isLogged, previousSet, suggestSet, setRows, firstOpenSet, nextOpenExercise, sessionProgress,
-  restSeconds, clock, exerciseHistory, dropDrafts,
+  restSeconds, clock, exerciseHistory, settleDrafts,
 } from './core.js';
 
 // ---------- storage (prefixed: every repo on this github.io origin shares localStorage)
@@ -499,14 +499,15 @@ function renderSession(id) {
     while (entry.sets.length <= i) entry.sets.push({ w: null, r: null, rir: null });
     return entry.sets[i];
   };
-  // Saved as you type. A set not logged yet is kept as a draft (done: false) until its button is tapped.
+  // Saved as you type. While the workout is going, a set not logged yet is kept as a draft
+  // (done: false) until its button is tapped; in a finished workout typed numbers count at once.
   const keep = (sess, row, what) => {
     const st = setOf(sess, row);
     const v = read(row);
     if (what === 'w') st.w = v.w;
     if (what === 'r') { st.r = v.r; if (v.r !== null) st.w = v.w; } // the weight on screen belongs to these reps
     if (what === 'rir') st.rir = v.rir;
-    if (row.dataset.fresh) { if (st.r !== null) st.done = false; else delete st.done; }
+    if (row.dataset.fresh && !sess.finishedAt && st.r !== null) st.done = false; else delete st.done;
     edited(sess);
   };
 
@@ -632,11 +633,12 @@ function renderSession(id) {
       saveMeta();
       drawBar();
     } else if (t.id === 'finish') {
+      if (settleDrafts(sess)) edited(sess); // numbers typed but not logged count: nothing typed is thrown away
       const prog = sessionProgress(sess, exs);
       if (prog.done < prog.total && !ui.armed) {
         // A second tap is asked for only when sets are still open: the bar is easy to hit by accident.
         ui.armed = true;
-        drawBar();
+        draw(false);
         clearTimeout(armTimer);
         armTimer = setTimeout(() => { if (ui.sid === sid && ui.armed) { ui.armed = false; drawBar(); } }, 4000);
         return;
@@ -644,7 +646,6 @@ function renderSession(id) {
       clearTimeout(armTimer);
       const now = Date.now();
       if (prog.done) {
-        dropDrafts(sess); // numbers filled in but never logged are not kept
         sess.finishedAt = now;
         sess.updatedAt = now;
         const m = minutes(sess);
