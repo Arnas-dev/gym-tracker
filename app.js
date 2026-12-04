@@ -41,7 +41,8 @@ const hhmm = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(
 const niceDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const range = (ex) => (ex.max ? `${ex.sets} × ${ex.min}–${ex.max}` : `${ex.sets} × max`);
-const minutes = (s) => (s.finishedAt && s.startedAt ? Math.round((s.finishedAt - s.startedAt) / 60000) : null);
+// null when the times weren't recorded (a session added afterwards has start = finish)
+const minutes = (s) => (s.finishedAt && s.startedAt && s.finishedAt - s.startedAt >= 60000 ? Math.round((s.finishedAt - s.startedAt) / 60000) : null);
 const setCount = (s) => Object.values(s.entries || {}).reduce((n, e) => n + doneSets(e).length, 0);
 
 // ---------- GitHub sync
@@ -274,7 +275,7 @@ function renderSession(id) {
     <div class="sess-head">
       <div><h1>Day ${esc(s.day)} <span class="muted">${esc(title)}</span></h1>
         <label class="date">Date <input type="date" id="sdate" value="${esc(s.date)}"></label>
-        <p class="muted small">Started ${hhmm(s.startedAt)}${s.finishedAt ? ` · finished ${hhmm(s.finishedAt)}${m !== null ? ` · ${m} min` : ''}` : ''}</p></div>
+        <p class="muted small">${s.finishedAt && m === null ? 'Times not recorded' : `Started ${hhmm(s.startedAt)}${s.finishedAt ? ` · finished ${hhmm(s.finishedAt)} · ${m} min` : ''}`}</p></div>
     </div>
     ${exs.map((ex) => {
       const entry = s.entries && s.entries[ex.id];

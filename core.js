@@ -147,7 +147,7 @@ function csvCell(v) {
 export function toCsv(data, plan) {
   const rows = [['date', 'day', 'exercise', 'set', 'weight_kg', 'reps', 'reps_left', 'exercise_note', 'session_note', 'minutes']];
   for (const s of liveSessions(data)) {
-    const mins = s.finishedAt && s.startedAt ? Math.round((s.finishedAt - s.startedAt) / 60000) : '';
+    const mins = s.finishedAt && s.startedAt && s.finishedAt - s.startedAt >= 60000 ? Math.round((s.finishedAt - s.startedAt) / 60000) : '';
     const order = (plan.days[s.day] ? plan.days[s.day].exercises.map((e) => e.id) : []);
     const ids = [...order.filter((id) => s.entries[id]), ...Object.keys(s.entries).filter((id) => !order.includes(id))];
     for (const id of ids) {
