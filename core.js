@@ -76,8 +76,7 @@ export function closeStale(data, now, hours = 6) {
     const lastEdit = s.updatedAt || s.startedAt || 0;
     if (now - lastEdit < hours * 3600000) continue;
     const sets = Object.values(s.entries || {}).reduce((n, e) => n + doneSets(e).length, 0);
-    if (sets) s.finishedAt = lastEdit;
-    else s.deleted = true;
+    if (sets) { s.finishedAt = lastEdit; dropDrafts(s); } else s.deleted = true;
     s.updatedAt = now;
     changed = true;
   }
@@ -101,8 +100,102 @@ export function parseNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
+const has = (v) => v !== null && v !== undefined && v !== '';
+
+// A set is logged once it has reps. While a new set's numbers are being filled in, the
+// app marks it `done: false` until it is logged; a logged set never carries the flag,
+// so sets saved before the flag existed count exactly as they did.
+export function isLogged(set) {
+  return !!set && has(set.r) && set.done !== false;
+}
+
+// Empties the sets that were filled in but never logged. Used when a workout is closed.
+export function dropDrafts(session) {
+  for (const e of Object.values((session && session.entries) || {})) {
+    for (const st of e.sets || []) {
+      if (st.done === false) { st.w = null; st.r = null; st.rir = null; delete st.done; }
+    }
+  }
+}
+
 export function doneSets(entry) {
-  return ((entry && entry.sets) || []).filter((st) => st.r !== null && st.r !== undefined && st.r !== '');
+  return ((entry && entry.sets) || []).filter(isLogged);
+}
+
+// The same set last time (or last time's final set when today has more).
+export function previousSet(last, i) {
+  const sets = last ? doneSets(last.entry) : [];
+  return sets[i] || sets[sets.length - 1] || null;
+}
+
+// What set `i` starts from before anything is typed: the weight just used today,
+// else last time's; the reps of the same set last time, else today's set before it.
+// Whatever the set already holds is kept.
+export function suggestSet(entry, i, last) {
+  const sets = (entry && entry.sets) || [];
+  const own = sets[i] || {};
+  const ref = previousSet(last, i);
+  let before = null;
+  for (let j = Math.min(i, sets.length) - 1; j >= 0 && !before; j--) if (isLogged(sets[j])) before = sets[j];
+  let w = has(own.w) ? own.w : null;
+  if (w === null && !has(own.r)) w = before ? (has(before.w) ? before.w : null) : (ref && has(ref.w) ? ref.w : null);
+  let r = has(own.r) ? own.r : null;
+  if (r === null) r = ref ? ref.r : (before ? before.r : null);
+  return { w, r, rir: has(own.rir) ? own.rir : null };
+}
+
+// Rows shown for an exercise: the planned sets, or more when sets were added.
+export function setRows(exercise, entry) {
+  return Math.max(exercise.sets || 0, entry && entry.sets ? entry.sets.length : 0);
+}
+
+// Index of the first set still to do, -1 when the exercise is complete.
+export function firstOpenSet(exercise, entry) {
+  const n = setRows(exercise, entry);
+  for (let i = 0; i < n; i++) if (!isLogged(entry && entry.sets && entry.sets[i])) return i;
+  return -1;
+}
+
+// The exercise to open after `afterId`: the next one with a set still to do,
+// wrapping round to ones skipped earlier. null when the workout is complete.
+export function nextOpenExercise(exercises, session, afterId) {
+  const entries = (session && session.entries) || {};
+  const start = exercises.findIndex((e) => e.id === afterId) + 1;
+  for (let k = 0; k < exercises.length; k++) {
+    const ex = exercises[(start + k) % exercises.length];
+    if (firstOpenSet(ex, entries[ex.id]) !== -1) return ex.id;
+  }
+  return null;
+}
+
+export function sessionProgress(session, exercises) {
+  const entries = (session && session.entries) || {};
+  let done = 0; let total = 0;
+  for (const ex of exercises) {
+    done += doneSets(entries[ex.id]).length;
+    total += setRows(ex, entries[ex.id]);
+  }
+  return { done, total };
+}
+
+// Rest after a set, in seconds: the plan's own `rest` when it has one, else
+// 2.5 min for the first two exercises of the day (the heavy ones) and 1.25 min after.
+export function restSeconds(exercise, index) {
+  if (exercise && exercise.rest > 0) return exercise.rest;
+  return index < 2 ? 150 : 75;
+}
+
+// 75 -> "1:15"
+export function clock(seconds) {
+  const s = Math.max(0, Math.ceil(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// Every time this exercise was logged, newest first.
+export function exerciseHistory(data, exerciseId) {
+  return liveSessions(data).reverse()
+    .filter((s) => s.entries && s.entries[exerciseId] && doneSets(s.entries[exerciseId]).length)
+    .map((s) => ({ session: s, entry: s.entries[exerciseId] }));
 }
 
 // The most recent session before `beforeId` that logged this exercise.

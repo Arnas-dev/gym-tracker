@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeData, nextDay, closeStale, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN } from '../core.js';
+import {
+  mergeData, nextDay, closeStale, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN,
+  doneSets, dropDrafts, suggestSet, firstOpenSet, nextOpenExercise, sessionProgress, restSeconds, clock, exerciseHistory,
+} from '../core.js';
 
 const s = (id, date, day, updatedAt, extra = {}) => ({ id, date, day, startedAt: updatedAt, finishedAt: updatedAt + 1, updatedAt, entries: {}, ...extra });
 
@@ -100,4 +103,110 @@ test('a session added afterwards without times exports no made-up duration', () 
 test('text with non-English characters survives the trip to GitHub and back', () => {
   const text = JSON.stringify({ note: 'kwark – 22,5 kg ✓' });
   assert.equal(b64ToUtf8(utf8ToB64(text)), text);
+});
+
+test('sets saved by the first version of the app, with only weight, reps and reps left, still count as logged', () => {
+  const old = { name: 'Machine Chest Press', note: '', sets: [{ w: 45, r: 10, rir: 2 }, { w: 45, r: 9, rir: null }, { w: null, r: null, rir: null }] };
+  assert.equal(doneSets(old).length, 2);
+  assert.equal(firstOpenSet(press, old), 2);
+});
+
+test('a new set starts from the weight just used today, not last time\'s', () => {
+  const lastTime = last([{ w: 45, r: 10 }, { w: 45, r: 9 }, { w: 45, r: 8 }]);
+  const today = { sets: [{ w: 47.5, r: 8, rir: 1 }, { w: null, r: null, rir: null }] };
+  assert.equal(suggestSet(today, 1, lastTime).w, 47.5);
+});
+
+test('a set nobody touched yet starts from the same set last time', () => {
+  const lastTime = last([{ w: 45, r: 10 }, { w: 45, r: 9 }, { w: 42.5, r: 8 }]);
+  const s3 = suggestSet({ sets: [] }, 2, lastTime);
+  assert.deepEqual([s3.w, s3.r], [42.5, 8]);
+  assert.deepEqual(suggestSet(undefined, 0, null), { w: null, r: null, rir: null }, 'nothing to go on the first week');
+});
+
+test('what was already typed into a set is never replaced by a suggestion', () => {
+  const lastTime = last([{ w: 45, r: 10, rir: 2 }]);
+  assert.deepEqual(suggestSet({ sets: [{ w: 50, r: 6, rir: 0 }] }, 0, lastTime), { w: 50, r: 6, rir: 0 });
+  assert.equal(suggestSet({ sets: [{ w: null, r: 8, rir: null }] }, 0, lastTime).w, null, 'a set logged without weight stays without');
+});
+
+test('reps left is never guessed', () => {
+  assert.equal(suggestSet({ sets: [] }, 0, last([{ w: 45, r: 10, rir: 2 }])).rir, null);
+});
+
+const dayA = DEFAULT_PLAN.days.A.exercises;
+const full = (ex) => ({ sets: Array.from({ length: ex.sets }, () => ({ w: 10, r: 10, rir: null })) });
+
+test('after an exercise is complete the next unfinished one comes up, then the ones skipped earlier', () => {
+  const session = { entries: { [dayA[1].id]: full(dayA[1]) } };
+  assert.equal(nextOpenExercise(dayA, session, dayA[0].id), dayA[2].id, 'the finished second exercise is passed over');
+  assert.equal(nextOpenExercise(dayA, session, dayA[dayA.length - 1].id), dayA[0].id, 'wraps round to the skipped first one');
+});
+
+test('when every set of the day is logged there is no next exercise', () => {
+  const session = { entries: Object.fromEntries(dayA.map((ex) => [ex.id, full(ex)])) };
+  assert.equal(nextOpenExercise(dayA, session, dayA[0].id), null);
+});
+
+test('progress counts logged sets against planned sets, and an added set raises the total', () => {
+  const planned = dayA.reduce((n, ex) => n + ex.sets, 0);
+  assert.deepEqual(sessionProgress({ entries: {} }, dayA), { done: 0, total: planned });
+  const entry = { sets: [{ w: 45, r: 9 }, { w: null, r: null }, { w: null, r: null }, { w: null, r: null }] };
+  assert.deepEqual(sessionProgress({ entries: { 'chest-press': entry } }, dayA), { done: 1, total: planned + 1 });
+});
+
+test('the first two exercises of a day get a longer rest than the later ones', () => {
+  assert.equal(restSeconds(dayA[0], 0), restSeconds(dayA[1], 1));
+  assert.ok(restSeconds(dayA[1], 1) > restSeconds(dayA[2], 2));
+  assert.equal(restSeconds(dayA[2], 2), restSeconds(dayA[7], 7));
+});
+
+test('a rest time written in the plan wins over the default', () => {
+  assert.equal(restSeconds({ ...dayA[5], rest: 180 }, 5), 180);
+});
+
+test('the rest clock reads as minutes and seconds', () => {
+  assert.equal(clock(150), '2:30');
+  assert.equal(clock(65), '1:05');
+  assert.equal(clock(0.2), '0:01', 'not zero while time is left');
+  assert.equal(clock(-3), '0:00');
+});
+
+test('an exercise\'s history is newest first and leaves out deleted sessions and ones without it', () => {
+  const e = (w) => ({ entries: { curl: { sets: [{ w, r: 10 }] } } });
+  const data = { sessions: [
+    s('1', '2026-12-01', 'A', 1, e(10)),
+    s('2', '2026-12-03', 'B', 2),
+    s('3', '2026-12-05', 'C', 3, e(12)),
+    s('4', '2026-12-08', 'A', 4, { ...e(99), deleted: true }),
+  ] };
+  assert.deepEqual(exerciseHistory(data, 'curl').map((h) => h.session.id), ['3', '1']);
+});
+
+const draft = () => ({ name: 'Machine Chest Press', note: '', sets: [{ w: 45, r: 10, rir: 2 }, { w: 47.5, r: 9, rir: null, done: false }, { w: null, r: null, rir: null }] });
+
+test('numbers filled in for a set that was not logged yet do not count as a set', () => {
+  assert.equal(doneSets(draft()).length, 1);
+  assert.equal(firstOpenSet(press, draft()), 1, 'it is still the set to do');
+  const data = { sessions: [s('1', '2026-12-01', 'A', 1, { entries: { 'chest-press': draft() } })] };
+  assert.equal(toCsv(data, DEFAULT_PLAN).trim().split('\n').length, 2, 'the export has the one logged set');
+});
+
+test('numbers filled in but not logged yet are shown again after a reload', () => {
+  const again = suggestSet(draft(), 1, last([{ w: 40, r: 12 }, { w: 40, r: 12 }]));
+  assert.deepEqual([again.w, again.r], [47.5, 9]);
+});
+
+test('a finished workout keeps the logged sets and nothing half-entered', () => {
+  const session = { entries: { 'chest-press': draft() } };
+  dropDrafts(session);
+  assert.deepEqual(session.entries['chest-press'].sets, [{ w: 45, r: 10, rir: 2 }, { w: null, r: null, rir: null }, { w: null, r: null, rir: null }]);
+});
+
+test('a workout that closes by itself keeps only the sets that were logged', () => {
+  const H = 3600000;
+  const open = { id: 'o', date: '2026-12-01', day: 'A', startedAt: 0, finishedAt: null, updatedAt: H, entries: { 'chest-press': draft() } };
+  closeStale({ sessions: [open] }, 48 * H);
+  assert.ok(open.finishedAt);
+  assert.equal(open.entries['chest-press'].sets.filter((st) => st.r !== null).length, 1);
 });
