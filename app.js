@@ -1,8 +1,8 @@
 import {
   DEFAULT_PLAN, emptyData, mergeData, liveSessions, nextDay, closeStale, parseNum, doneSets,
   lastEntry, formatSets, hint, toCsv, utf8ToB64, b64ToUtf8, sameContent,
-  isLogged, previousSet, suggestSet, setRows, firstOpenSet, nextOpenExercise, sessionProgress,
-  restSeconds, clock, exerciseHistory, settleDrafts,
+  isLogged, previousSet, setRows, firstOpenSet, nextOpenExercise, sessionProgress,
+  restSeconds, clock, exerciseHistory, settleDrafts, has, setLook, rowView,
 } from './core.js';
 
 // ---------- storage (prefixed: every repo on this github.io origin shares localStorage)
@@ -293,10 +293,7 @@ function ensureEntry(s, ex) {
   return s.entries[ex.id];
 }
 
-const has = (v) => v !== null && v !== undefined && v !== '';
 const leftText = (rir) => (rir === 4 ? '4+' : String(rir));
-// How a set row looks, from what is stored: logged, typed (numbers saved, not logged yet) or todo.
-const rowLook = (st, isNext) => (isLogged(st) ? 'logged' : has(st && st.r) || has(st && st.w) ? 'typed' : 'todo') + (isNext ? ' next' : '');
 
 function stripHtml(st, n) {
   const chips = [0, 1, 2, 3, 4].map((k) => `<button type="button" data-rir="${k}" aria-pressed="${st.rir === k}" aria-label="${k === 4 ? '4 or more' : k} reps left">${leftText(k)}</button>`).join('');
@@ -307,12 +304,11 @@ function stripHtml(st, n) {
 // One line per set: number, last time, kg, reps, reps left, check.
 function rowHtml(s, ex, entry, i, last, next, strip) {
   const st = (entry && entry.sets[i]) || {};
-  const logged = isLogged(st);
-  // A workout in progress suggests numbers for the sets still to do; a finished one shows only what was saved.
-  const v = s.finishedAt || logged ? { w: has(st.w) ? st.w : null, r: has(st.r) ? st.r : null } : suggestSet(entry, i, last);
+  const v = rowView(entry, i, last, !!s.finishedAt);
+  const logged = v.look === 'logged';
   const ref = previousSet(last, i);
   const n = i + 1;
-  return `<div class="set ${rowLook(st, i === next)}" data-ex="${esc(ex.id)}" data-i="${i}"${logged ? '' : ' data-fresh="1"'}>
+  return `<div class="set ${v.look}${i === next ? ' next' : ''}" data-ex="${esc(ex.id)}" data-i="${i}"${logged ? '' : ' data-fresh="1"'}>
     <span class="n">${n}</span>
     <span class="prev">${ref ? `${esc(has(ref.w) ? ref.w : 'BW')}×${esc(ref.r)}${has(ref.rir) ? `<small>${leftText(ref.rir)} left</small>` : ''}` : '–'}</span>
     <input class="w" inputmode="decimal" autocomplete="off" enterkeyhint="next" placeholder="kg" value="${v.w ?? ''}" aria-label="Set ${n} weight in kg">
@@ -505,7 +501,7 @@ function renderSession(id) {
     if (what === 'r') { st.r = v.r; if (v.r !== null) st.w = v.w; } // the weight on screen belongs to these reps
     if (row.dataset.fresh && !sess.finishedAt && st.r !== null) st.done = false; else delete st.done;
     edited(sess);
-    row.className = `set ${rowLook(st, row.classList.contains('next'))}`; // no redraw: the field keeps its focus
+    row.className = `set ${setLook(st)}${row.classList.contains('next') ? ' next' : ''}`; // no redraw: the field keeps its focus
   };
 
   app().oninput = (e) => {

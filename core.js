@@ -102,7 +102,7 @@ export function parseNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-const has = (v) => v !== null && v !== undefined && v !== '';
+export const has = (v) => v !== null && v !== undefined && v !== '';
 
 // A set is logged once it has reps. While a new set's numbers are being filled in, the
 // app marks it `done: false` until it is logged; a logged set never carries the flag,
@@ -146,6 +146,20 @@ export function suggestSet(entry, i, last) {
   let r = has(own.r) ? own.r : null;
   if (r === null) r = ref ? ref.r : (before ? before.r : null);
   return { w, r, rir: has(own.rir) ? own.rir : null };
+}
+
+// How a set's row looks, from what is stored: logged, typed (numbers saved but not logged yet) or todo.
+export function setLook(set) {
+  if (isLogged(set)) return 'logged';
+  return set && (has(set.r) || has(set.w)) ? 'typed' : 'todo';
+}
+
+// The numbers a set's row shows. A workout in progress suggests them for the sets still
+// to do; a finished one shows only what was saved.
+export function rowView(entry, i, last, finished) {
+  const set = (entry && entry.sets && entry.sets[i]) || {};
+  const v = finished || isLogged(set) ? { w: has(set.w) ? set.w : null, r: has(set.r) ? set.r : null } : suggestSet(entry, i, last);
+  return { w: v.w, r: v.r, rir: has(set.rir) ? set.rir : null, look: setLook(set) };
 }
 
 // Rows shown for an exercise: the planned sets, or more when sets were added.

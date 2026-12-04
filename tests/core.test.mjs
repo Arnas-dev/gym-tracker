@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   mergeData, nextDay, closeStale, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN,
-  doneSets, settleDrafts, suggestSet, firstOpenSet, nextOpenExercise, sessionProgress, restSeconds, clock, exerciseHistory,
+  doneSets, settleDrafts, setLook, rowView, suggestSet, firstOpenSet, nextOpenExercise, sessionProgress, restSeconds, clock, exerciseHistory,
 } from '../core.js';
 
 const s = (id, date, day, updatedAt, extra = {}) => ({ id, date, day, startedAt: updatedAt, finishedAt: updatedAt + 1, updatedAt, entries: {}, ...extra });
@@ -209,4 +209,28 @@ test('a workout that closes by itself keeps numbers that were typed but not logg
   closeStale({ sessions: [open] }, 48 * H);
   assert.ok(open.finishedAt && !open.deleted, 'the workout is kept, not removed as empty');
   assert.equal(doneSets(open.entries['chest-press']).length, 1);
+});
+
+test('a set shows as logged only once it counts, and as typed while its numbers wait for the check', () => {
+  assert.equal(setLook({ w: 45, r: 10, rir: 2 }), 'logged', 'a set saved by the first version of the app');
+  assert.equal(setLook({ w: 45, r: 10, rir: null, done: false }), 'typed');
+  assert.equal(setLook({ w: 45, r: null, rir: null }), 'typed', 'only the weight entered so far');
+  assert.equal(setLook({ w: null, r: null, rir: null }), 'todo');
+  assert.equal(setLook(undefined), 'todo');
+});
+
+test('a workout in progress suggests numbers for a set still to do, a finished one shows only what was saved', () => {
+  const lastTime = last([{ w: 45, r: 10 }, { w: 45, r: 9 }]);
+  const entry = { sets: [{ w: 47.5, r: 8, rir: 1 }, { w: null, r: null, rir: null }] };
+  const going = rowView(entry, 1, lastTime, false);
+  assert.deepEqual([going.w, going.r], [47.5, 9]);
+  const finished = rowView(entry, 1, lastTime, true);
+  assert.deepEqual([finished.w, finished.r], [null, null]);
+});
+
+test('a logged set shows its own numbers and reps left in both kinds of workout', () => {
+  const entry = { sets: [{ w: 47.5, r: 8, rir: 1 }] };
+  for (const finished of [false, true]) {
+    assert.deepEqual(rowView(entry, 0, last([{ w: 45, r: 10, rir: 3 }]), finished), { w: 47.5, r: 8, rir: 1, look: 'logged' });
+  }
 });
