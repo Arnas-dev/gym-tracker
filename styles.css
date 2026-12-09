@@ -152,6 +152,12 @@ button:active, .btn:active { opacity: .7; }
 .ex-body { padding: 0 12px 10px; }
 .plan-note { margin: 0 4px 4px; font-size: 14px; color: var(--muted); }
 .hint { margin: 0 4px; font-size: 14px; color: var(--accent); }
+.advice { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.swap { flex: none; min-height: 44px; padding: 0 12px; gap: 6px; border-radius: 12px; font-size: 15px; font-weight: 600; color: var(--accent); }
+.swap svg { width: 18px; height: 18px; }
+.swap[aria-expanded=true] { background: var(--accent-soft); }
+.swapp { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; }
+.swapp .pick:last-child { border-bottom: 0; }
 .last {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   min-height: 44px; padding: 0 4px; color: var(--muted); text-decoration: none; font-size: 14px;

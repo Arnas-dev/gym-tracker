@@ -25,7 +25,7 @@ export const DEFAULT_PLAN = {
     ] },
     C: { title: 'Full Body', exercises: [
       { id: 'pullups', name: 'Pull-ups (or Pulldown)', sets: 3, min: 6, max: 12, note: 'Weight = added kg' },
-      { id: 'chest-or-dips', name: 'Machine Chest Press or Dips', sets: 2, min: 8, max: 12, note: 'Dips 8–15. Say which in the note' },
+      { id: 'chest-press', name: 'Machine Chest Press', sets: 2, min: 8, max: 12 },
       { id: 'leg-press', name: 'Leg Press (horizontal)', sets: 3, min: 10, max: 15, note: 'Log the seat setting' },
       { id: 'leg-curl', name: 'Leg Curl', sets: 2, min: 10, max: 15, note: 'Seated if available' },
       { id: 'rear-delt', name: 'Rear Delt Fly', sets: 2, min: 12, max: 15, note: 'Reverse pec deck' },
@@ -132,19 +132,21 @@ export function previousSet(last, i) {
   return sets[i] || sets[sets.length - 1] || null;
 }
 
-// What set `i` starts from before anything is typed: the weight just used today,
-// else last time's; the reps of the same set last time, else today's set before it.
-// Whatever the set already holds is kept.
-export function suggestSet(entry, i, last) {
+// What set `i` starts from before anything is typed: the weight just used today, else the
+// weight the advice says (`target`), else last time's; the reps of the same set last time,
+// else today's set before it. Reps done at another weight than the advised one say nothing
+// about this set, so they are left out. Whatever the set already holds is kept.
+export function suggestSet(entry, i, last, target = null) {
   const sets = (entry && entry.sets) || [];
   const own = sets[i] || {};
   const ref = previousSet(last, i);
   let before = null;
   for (let j = Math.min(i, sets.length) - 1; j >= 0 && !before; j--) if (isLogged(sets[j])) before = sets[j];
   let w = has(own.w) ? own.w : null;
-  if (w === null && !has(own.r)) w = before ? (has(before.w) ? before.w : null) : (ref && has(ref.w) ? ref.w : null);
+  if (w === null && !has(own.r)) w = before ? (has(before.w) ? before.w : null) : has(target) ? target : (ref && has(ref.w) ? ref.w : null);
   let r = has(own.r) ? own.r : null;
-  if (r === null) r = ref ? ref.r : (before ? before.r : null);
+  const sameWeight = ref && (!has(target) || (w || 0) === (ref.w || 0));
+  if (r === null) r = sameWeight ? ref.r : (before ? before.r : null);
   return { w, r, rir: has(own.rir) ? own.rir : null };
 }
 
@@ -156,9 +158,9 @@ export function setLook(set) {
 
 // The numbers a set's row shows. A workout in progress suggests them for the sets still
 // to do; a finished one shows only what was saved.
-export function rowView(entry, i, last, finished) {
+export function rowView(entry, i, last, finished, target = null) {
   const set = (entry && entry.sets && entry.sets[i]) || {};
-  const v = finished || isLogged(set) ? { w: has(set.w) ? set.w : null, r: has(set.r) ? set.r : null } : suggestSet(entry, i, last);
+  const v = finished || isLogged(set) ? { w: has(set.w) ? set.w : null, r: has(set.r) ? set.r : null } : suggestSet(entry, i, last, target);
   return { w: v.w, r: v.r, rir: has(set.rir) ? set.rir : null, look: setLook(set) };
 }
 
@@ -235,19 +237,44 @@ export function formatSets(entry) {
   }).join(', ');
 }
 
-// The plan's progression rule, applied to the last time this exercise was done.
-export function hint(exercise, last) {
-  if (!exercise.max) return last ? 'Beat last time' : 'As many clean reps as you can';
-  if (!last) return `Week 1: pick a weight where you reach ${exercise.min} reps with 2–3 left`;
-  const sets = doneSets(last.entry);
-  if (!sets.length) return '';
-  const top = Math.max(...sets.map((st) => (st.w === null || st.w === undefined ? 0 : st.w)));
-  const topLabel = top ? `${top}` : 'the same weight';
-  if (sets.length >= exercise.sets && sets.every((st) => st.r >= exercise.max)) {
-    return `All sets hit ${exercise.max}: add the smallest step to ${topLabel}`;
+// The step to the next weight. Dumbbells go by 2 kg, and so does anything logged at a weight that
+// plates and stacks in steps of 1.25 cannot make (12, 14). Otherwise 2.5, or 5 on a stack from 40 kg.
+export function stepFor(data, exercise) {
+  const weights = exerciseHistory(data, exercise.id).flatMap((h) => doneSets(h.entry).map((st) => st.w || 0));
+  const load = loadOf(exercise);
+  if (load === 'hand' || weights.some((w) => w % 1.25 !== 0)) return 2;
+  return load === 'total' && weights[0] >= 40 ? 5 : 2.5;
+}
+
+// What to do this time, from the last time this exercise was done: `text` to read and `w`, the weight to
+// start from (null: nothing to go on). Judged on the sets at the working weight: the heaviest one that
+// reached the range, else the first set's. So a drop set or a try at a heavier weight does not count.
+// Later sets may fall SLACK reps behind, at the top of the range (go up) and at the bottom (go down).
+// Reps left count as reps that were there when a set stopped under the range.
+const SLACK = 2;
+export function advice(exercise, last, step) {
+  const { min, max } = exercise;
+  if (!max) return { w: null, text: last ? 'Beat last time' : 'As many clean reps as you can' };
+  const sets = last ? doneSets(last.entry) : [];
+  if (!sets.length) return { w: null, text: `First time: pick a weight where you reach ${min} reps with 2–3 left` };
+  const could = (st) => st.r + (st.rir || 0);
+  const reached = sets.slice(0, exercise.sets).filter((st) => could(st) >= min);
+  const w = reached.length ? Math.max(...reached.map((st) => st.w || 0)) : sets[0].w || 0;
+  const work = sets.filter((st) => (st.w || 0) === w);
+  const later = Math.max(min, max - SLACK);
+  const to = (kg) => Math.round(kg * 100) / 100;
+
+  if (work.length >= Math.min(2, exercise.sets) && work[0].r >= max && work.every((st) => st.r >= later)) {
+    return { w: to(w + step), text: `You reached ${max}: add a step, to ${to(w + step)} kg` };
   }
-  if (sets[0].r < exercise.min) return `First set was under ${exercise.min}: drop a step from ${topLabel}`;
-  return `Stay at ${topLabel}, beat last time's reps`;
+  const low = work.findIndex((st, i) => could(st) < (i ? min - SLACK : min));
+  if (low !== -1) {
+    const why = `${low ? 'A later' : 'First'} set was only ${work[low].r}`;
+    if (w - step > 0) return { w: to(w - step), text: `${why}, aim is ${min}–${max}: drop a step, to ${to(w - step)} kg` };
+    return { w: work[0].w ?? null, text: `${why}: build up to ${min} reps before adding weight` };
+  }
+  const goal = Array.from({ length: exercise.sets }, (_, i) => (i ? later : max)).join(', ');
+  return { w: work[0].w ?? null, text: `Stay at ${w ? `${w} kg` : 'the same weight'}, beat last time's reps. Add weight at ${goal}` };
 }
 
 function csvCell(v) {
@@ -325,15 +352,88 @@ export function isEmptyEntry(entry) {
 
 // What a workout shows: its day's exercises, then anything logged in it that the day does not have.
 // A finished workout leaves out an exercise that was added to the day and never done in it.
+// An exercise done instead of a planned one (`swapFor` in its entry, see swapExercise) stands in the
+// planned one's place; the one swapped away stays above it only with the sets that were logged.
 export function sessionExercises(plan, session) {
   const entries = (session && session.entries) || {};
-  const list = (((plan.days || {})[session.day] || {}).exercises || []).filter((ex) => !(ex.added && session.finishedAt && !entries[ex.id]));
-  for (const id of Object.keys(entries)) {
-    if (list.some((ex) => ex.id === id)) continue;
+  const fromEntry = (id) => {
     const e = entries[id];
-    list.push({ id, name: e.name || id, sets: (e.sets || []).length, min: e.min || 0, max: e.max || 0, load: entryLoad(e, id), extra: true });
+    return { id, name: e.name || id, sets: (e.sets || []).length, min: e.min || 0, max: e.max || 0, load: entryLoad(e, id) };
+  };
+  const list = [];
+  const placed = new Set();
+  for (const ex of ((plan.days || {})[session.day] || {}).exercises || []) {
+    placed.add(ex.id);
+    const others = Object.keys(entries).filter((id) => entries[id].swapFor === ex.id);
+    if (!others.length) {
+      if (!(ex.added && session.finishedAt && !entries[ex.id])) list.push(ex);
+      continue;
+    }
+    others.forEach((id) => placed.add(id));
+    const all = [ex, ...others.map((id) => ({ ...fromEntry(id), swapFor: ex.id }))];
+    const active = (session.swaps || {})[ex.id] || ex.id;
+    const left = all.filter((x) => x.id !== active).map((x) => ({ ...x, sets: doneSets(entries[x.id]).length, swappedAway: true })).filter((x) => x.sets);
+    const done = left.reduce((n, x) => n + x.sets, 0);
+    list.push(...left, ...all.filter((x) => x.id === active).map((x) => ({ ...x, sets: Math.max(1, ex.sets - done) })));
   }
+  for (const id of Object.keys(entries)) if (!placed.has(id)) list.push({ ...fromEntry(id), extra: true });
   return list;
+}
+
+// ---------- swapping: another exercise in place of a planned one, in one workout
+// Exercises that train the same thing, so one can stand in for another when a machine is taken.
+const SAME_WORK = [
+  [['chest-press', 'Machine Chest Press'], ['dumbbell-chest-press', 'Dumbbell Chest Press'], ['barbell-bench-press', 'Barbell Bench Press', 'side'], ['incline-db', 'Incline DB Press'], ['dips', 'Dips']],
+  [['cs-row', 'Chest-Supported Row'], ['seated-cable-row', 'Seated Cable Row'], ['one-arm-dumbbell-row', 'One-Arm Dumbbell Row'], ['barbell-row', 'Barbell Row', 'side']],
+  [['pulldown', 'Lat Pulldown'], ['pullups', 'Pull-ups'], ['close-grip-pulldown', 'Close-Grip Pulldown']],
+  [['lateral-raise', 'Lateral Raise Machine'], ['dumbbell-lateral-raise', 'Dumbbell Lateral Raise'], ['cable-lateral-raise', 'Cable Lateral Raise']],
+  [['rear-delt', 'Rear Delt Fly'], ['dumbbell-rear-delt-fly', 'Dumbbell Rear Delt Fly'], ['face-pull', 'Face Pull']],
+  [['curl', 'Biceps Curl'], ['cable-curl', 'Cable Curl'], ['dumbbell-hammer-curl', 'Dumbbell Hammer Curl'], ['preacher-curl-machine', 'Preacher Curl Machine']],
+  [['skull-crusher', 'Skull Crusher'], ['oh-triceps', 'Overhead Triceps Ext'], ['triceps-pushdown', 'Triceps Pushdown']],
+  [['squat', 'Barbell Squat', 'side'], ['leg-press', 'Leg Press (horizontal)'], ['hack-squat', 'Hack Squat', 'side'], ['smith-machine-squat', 'Smith Machine Squat', 'side']],
+  [['rdl', 'Romanian Deadlift', 'side'], ['dumbbell-romanian-deadlift', 'Dumbbell Romanian Deadlift'], ['back-extension', 'Back Extension']],
+  [['leg-curl', 'Leg Curl'], ['lying-leg-curl', 'Lying Leg Curl'], ['dumbbell-romanian-deadlift', 'Dumbbell Romanian Deadlift']],
+  [['leg-ext', 'Leg Extension'], ['dumbbell-split-squat', 'Dumbbell Split Squat'], ['hack-squat', 'Hack Squat', 'side']],
+  [['calf-raise', 'Calf Raise'], ['standing-calf-raise', 'Standing Calf Raise'], ['leg-press-calf-raise', 'Leg Press Calf Raise']],
+  [['crunch', 'Crunch Machine'], ['cable-crunch', 'Cable Crunch'], ['hanging-leg-raise', 'Hanging Leg Raise']],
+].map((group) => group.map(([id, name, load]) => ({ id, name, load: load || defaultLoad(id, name), days: [] })));
+
+// What can be done in place of `exercise`. Nothing typed: the one it replaced, then exercises that train the
+// same thing, ones done before first. Typed: everything that matches. Never one that is in this day already.
+export function swapOptions(plan, data, session, exercise, query = '') {
+  const slot = exercise.swapFor || exercise.id;
+  const known = knownExercises(plan, data);
+  const dayIds = (((plan.days || {})[session.day] || {}).exercises || []).map((ex) => ex.id).filter((id) => id !== slot);
+  const skip = [...dayIds, ...sessionExercises(plan, session).filter((ex) => !ex.swappedAway).map((ex) => ex.id)];
+  const own = (ex) => known.find((k) => k.id === ex.id) || ex;
+  if (norm(query)) {
+    const rest = SAME_WORK.flat().filter((ex, i, all) => own(ex) === ex && all.findIndex((x) => x.id === ex.id) === i);
+    return findExercises([...known, ...rest], query, skip);
+  }
+  const group = (SAME_WORK.find((g) => g[0].id === slot) || SAME_WORK.find((g) => g.some((ex) => ex.id === slot)) || []).map(own);
+  const before = (ex) => (ex.id === slot ? 2 : lastEntry(data, ex.id, null) ? 1 : 0);
+  const back = known.filter((ex) => ex.id === slot && !group.some((x) => x.id === slot));
+  return [...back, ...group].filter((ex) => !skip.includes(ex.id)).sort((x, y) => before(y) - before(x));
+}
+
+// Do `to` instead of `exercise` (as sessionExercises gives it) for the sets still to do, in this workout only.
+// Sets already logged stay with the exercise they were done on. `to` keeps its own rep range when it has one.
+export function swapExercise(session, exercise, to) {
+  const entries = session.entries = session.entries || {};
+  const slot = exercise.swapFor || exercise.id;
+  const old = entries[exercise.id];
+  const open = setRows(exercise, old) - doneSets(old).length;
+  if (old) {
+    old.sets = doneSets(old);
+    if (!old.sets.length && !old.note) delete entries[exercise.id];
+  }
+  const own = to.max || (to.days || []).length;
+  if (!entries[to.id] && to.id !== slot) {
+    entries[to.id] = { name: to.name, note: '', sets: [], load: to.load, min: own ? to.min : exercise.min, max: own ? to.max : exercise.max, swapFor: slot };
+  }
+  if (entries[to.id]) for (let i = 0; i < open; i++) entries[to.id].sets.push({ w: null, r: null, rir: null });
+  session.swaps = { ...session.swaps, [slot]: to.id };
+  if (to.id === slot) delete session.swaps[slot];
 }
 
 // Every exercise the app has seen: the plan's (with the days they are in), then ones that only exist in the log.

@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  mergeData, nextDay, closeStale, parseNum, hint, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN,
+  mergeData, nextDay, closeStale, parseNum, advice, stepFor, toCsv, utf8ToB64, b64ToUtf8, lastEntry, DEFAULT_PLAN,
   doneSets, settleDrafts, setLook, rowView, suggestSet, firstOpenSet, nextOpenExercise, sessionProgress, restSeconds, clock, exerciseHistory,
   loadOf, entryLoad, loadLabel, nextLoad, sessionExercises, knownExercises, findExercises, sameExercise, newExerciseId, takenIds,
   addToPlan, removeFromPlan, setPlanLoad, isEmptyEntry, planStamp,
+  swapOptions, swapExercise,
 } from '../core.js';
 
 const s = (id, date, day, updatedAt, extra = {}) => ({ id, date, day, startedAt: updatedAt, finishedAt: updatedAt + 1, updatedAt, entries: {}, ...extra });
@@ -70,15 +71,64 @@ test('weights typed with a comma are read like a dot', () => {
 
 const press = DEFAULT_PLAN.days.A.exercises[0]; // 3 x 8-12
 const last = (sets) => ({ entry: { sets } });
+const hint = (ex, l) => advice(ex, l, 2.5).text;
+const reps = (w, ...rs) => rs.map((r) => ({ w, r }));
 
-test('the hint says add weight only when every set reached the top of the range', () => {
-  assert.match(hint(press, last([{ w: 45, r: 12 }, { w: 45, r: 12 }, { w: 45, r: 12 }])), /add/);
-  assert.doesNotMatch(hint(press, last([{ w: 45, r: 12 }, { w: 45, r: 12 }, { w: 45, r: 11 }])), /add/);
+test('the hint says add weight once the first set reached the top of the range and the later ones came close', () => {
+  assert.match(hint(press, last(reps(45, press.max, press.max, press.max))), /add a step/);
+  assert.match(hint(press, last(reps(45, press.max, press.max - 1, press.max - 1))), /add a step/);
+  assert.doesNotMatch(hint(press, last(reps(45, press.max - 1, press.max - 1, press.max - 1))), /add a step/);
+  assert.doesNotMatch(hint(press, last(reps(45, press.max, press.max, press.min))), /add a step/);
 });
 
-test('the hint says drop a step when the first set fell under the range, not a later one', () => {
+test('the hint says drop a step when the first set fell under the range, not when a later one just missed it', () => {
   assert.match(hint(press, last([{ w: 45, r: 7 }, { w: 45, r: 6 }, { w: 45, r: 6 }])), /drop/);
   assert.doesNotMatch(hint(press, last([{ w: 45, r: 9 }, { w: 45, r: 9 }, { w: 45, r: 7 }])), /drop/);
+});
+
+test('the hint says drop a step when a later set fell far under the range', () => {
+  assert.match(hint(press, last(reps(45, press.min + 1, press.min - 4))), /drop/);
+});
+
+test('a set stopped early with reps left is not a reason to drop the weight', () => {
+  assert.doesNotMatch(hint(press, last([{ w: 45, r: press.min - 1, rir: 3 }, { w: 45, r: press.min, rir: 2 }])), /drop/);
+});
+
+test('a drop set at the end changes nothing about the advice', () => {
+  for (const rs of [[12, 12, 12], [9, 9, 8], [6, 5, 5]]) {
+    assert.deepEqual(advice(press, last([...reps(45, ...rs), { w: 30, r: 5 }]), 2.5), advice(press, last(reps(45, ...rs)), 2.5));
+  }
+});
+
+test('a heavier try that fell under the range does not become the weight to stay at', () => {
+  assert.equal(advice(press, last([{ w: 45, r: press.max }, { w: 50, r: press.min - 2 }]), 2.5).w, 45);
+});
+
+test('the weight filled in is the one the hint says', () => {
+  for (const rs of [[12, 12, 12], [9, 9, 8], [6, 5, 5]]) {
+    const l = last(reps(45, ...rs));
+    const { w, text } = advice(press, l, 2.5);
+    assert.ok(text.includes(`${w} kg`), text);
+    for (const i of [0, 1, 2]) assert.equal(rowView(undefined, i, l, false, w).w, w);
+  }
+});
+
+test('reps done at another weight are not filled in for the new weight', () => {
+  assert.equal(suggestSet(undefined, 0, last(reps(45, 12, 12, 12)), 47.5).r, null);
+  assert.equal(suggestSet({ sets: [{ w: 47.5, r: 9 }] }, 1, last(reps(45, 12, 12, 12)), 47.5).r, 9, 'today\'s set before it is the guide');
+});
+
+test('bodyweight exercises are never told to go below bodyweight', () => {
+  const { w, text } = advice(press, last(reps(0, 4, 3, 3)), 2.5);
+  assert.equal(w, 0);
+  assert.doesNotMatch(text, /drop/);
+});
+
+test('the next weight is one the equipment has: dumbbells and stacks in twos stay in twos', () => {
+  const log = (id, load, w) => ({ sessions: [s('1', '2026-12-01', 'A', 1, { entries: { [id]: { load, sets: [{ w, r: 10 }] } } })] });
+  assert.equal((26 + stepFor(log('incline-db', 'hand', 26), { id: 'incline-db', name: 'Incline DB Press' })) % 2, 0);
+  assert.equal((12 - stepFor(log('skull-crusher', 'total', 12), { id: 'skull-crusher', name: 'Skull Crusher' })) % 2, 0);
+  assert.equal((70 - stepFor(log('pulldown', 'total', 70), { id: 'pulldown', name: 'Lat Pulldown' })) % 5, 0);
 });
 
 test('last time ignores deleted and empty sessions', () => {
@@ -402,4 +452,74 @@ test('once a phone has synced, a plan edit made on it wins over the plan it sync
   const server = { ...DEFAULT_PLAN, updatedAt: 1700000000000 };
   const phone = addToPlan(server, 'A', cable, planStamp(server, 1800000000000, 1750000000000));
   assert.ok(planEx(mergeData({ plan: phone }, { plan: server }).plan, 'A', 'cable-fly'));
+});
+
+// ---------- swapping an exercise when its machine is taken
+
+const going = (entries = {}) => s('now', '2026-12-10', 'A', 50, { finishedAt: null, entries });
+const listed = (session) => sessionExercises(DEFAULT_PLAN, session);
+const dumbbells = (session, data = { sessions: [] }) => swapOptions(DEFAULT_PLAN, data, session, listed(session)[0]).find((ex) => /dumbbell/i.test(ex.name));
+
+test('machine chest press can be swapped for dumbbells without typing, and they take its place, sets and reps', () => {
+  const session = going();
+  const to = dumbbells(session);
+  swapExercise(session, listed(session)[0], to);
+  const list = listed(session);
+  assert.equal(list.length, dayA.length);
+  assert.deepEqual([list[0].id, list[0].sets, list[0].min, list[0].max], [to.id, press.sets, press.min, press.max]);
+  assert.equal(list[0].load, 'hand');
+  assert.deepEqual(list.slice(1), dayA.slice(1), 'the rest of the day is as it was');
+});
+
+test('a swap holds for that workout only', () => {
+  const session = going();
+  swapExercise(session, listed(session)[0], dumbbells(session));
+  assert.deepEqual(listed(going()), dayA);
+});
+
+test('sets done before the swap stay with the machine, and only the ones left move over', () => {
+  const session = going({ [press.id]: { name: press.name, note: '', sets: [{ w: 45, r: 10, rir: 1 }, blank(), blank()] } });
+  const to = dumbbells(session);
+  const total = sessionProgress(session, listed(session)).total;
+  swapExercise(session, listed(session)[0], to);
+  const list = listed(session);
+  assert.deepEqual(list.slice(0, 2).map((ex) => [ex.id, ex.sets]), [[press.id, 1], [to.id, press.sets - 1]]);
+  assert.deepEqual(sessionProgress(session, list), { done: 1, total });
+  assert.equal(nextOpenExercise(list, session, null), to.id);
+});
+
+test('swapping back brings the planned exercise back as it was, and keeps sets done in between', () => {
+  const session = going();
+  const to = dumbbells(session);
+  const back = () => swapOptions(DEFAULT_PLAN, { sessions: [] }, session, listed(session).find((ex) => ex.id === to.id))[0];
+  swapExercise(session, listed(session)[0], to);
+  assert.equal(back().id, press.id, 'it is the first choice');
+  swapExercise(session, listed(session)[0], back());
+  assert.deepEqual(listed(session).map((ex) => [ex.id, ex.sets]), dayA.map((ex) => [ex.id, ex.sets]));
+  swapExercise(session, listed(session)[0], to);
+  session.entries[to.id].sets[0] = { w: 24, r: 10, rir: 1 };
+  swapExercise(session, listed(session)[0], back());
+  assert.deepEqual(listed(session).slice(0, 2).map((ex) => [ex.id, ex.sets]), [[to.id, 1], [press.id, press.sets - 1]]);
+});
+
+test('a swapped-in exercise has its own history, apart from the machine\'s', () => {
+  const session = going();
+  const to = dumbbells(session);
+  swapExercise(session, listed(session)[0], to);
+  session.entries[to.id].sets[0] = { w: 24, r: 10, rir: 1 };
+  session.finishedAt = 60;
+  const data = { sessions: [session] };
+  assert.equal(lastEntry(data, to.id, null).entry.sets[0].w, 24);
+  assert.equal(lastEntry(data, press.id, null), null);
+});
+
+test('every exercise in the plan has something to swap to, and never one that is in the day already', () => {
+  for (const day of DEFAULT_PLAN.rotation) {
+    const ids = DEFAULT_PLAN.days[day].exercises.map((ex) => ex.id);
+    for (const ex of DEFAULT_PLAN.days[day].exercises) {
+      const options = swapOptions(DEFAULT_PLAN, { sessions: [] }, { day, entries: {} }, ex);
+      assert.ok(options.length, `${day} ${ex.name}`);
+      assert.ok(options.every((x) => !ids.includes(x.id)), `${day} ${ex.name}`);
+    }
+  }
 });

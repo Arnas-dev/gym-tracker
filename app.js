@@ -1,10 +1,11 @@
 import {
   DEFAULT_PLAN, emptyData, mergeData, liveSessions, nextDay, closeStale, parseNum, doneSets,
-  lastEntry, formatSets, hint, toCsv, utf8ToB64, b64ToUtf8, sameContent,
+  lastEntry, formatSets, advice, stepFor, toCsv, utf8ToB64, b64ToUtf8, sameContent,
   isLogged, previousSet, setRows, firstOpenSet, nextOpenExercise, sessionProgress,
   restSeconds, clock, exerciseHistory, settleDrafts, has, setLook, rowView,
   LOADS, loadLabel, nextLoad, defaultLoad, loadOf, entryLoad, isEmptyEntry, sessionExercises, knownExercises,
   findExercises, sameExercise, newExerciseId, takenIds, planStamp, addToPlan, removeFromPlan, setPlanLoad,
+  swapOptions, swapExercise,
 } from './core.js';
 
 // ---------- storage (prefixed: every repo on this github.io origin shares localStorage)
@@ -184,6 +185,7 @@ async function exportFile(name, text, type) {
 const app = () => $('#app');
 const bar = () => $('#bar');
 const CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>';
+const SWAP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4M20 16H5l4 4"/></svg>';
 const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
 function chrome(title, back) {
@@ -222,6 +224,7 @@ function openSession() {
 }
 
 const exercisesFor = (s) => sessionExercises(plan(), s);
+const adviceFor = (ex, last) => advice(ex, last, stepFor(data, ex));
 
 // ---------- home
 function renderHome() {
@@ -280,7 +283,8 @@ function startDay(day) {
 // What is open on screen. Never saved with the log: opening a card is not an edit.
 // `panel` is the set whose reps-left strip was opened by hand (null: the strip sits under the next set to do).
 // `add` is the "Add exercise" panel while it is open (null: closed).
-let ui = { sid: null, open: null, panel: null, armed: false, add: null };
+// `swap` is what is typed in the open exercise's "Swap" list while that is open (null: closed).
+let ui = { sid: null, open: null, panel: null, armed: false, add: null, swap: null, swapOn: null };
 let armTimer = null;
 
 const blankSets = (n) => Array.from({ length: n }, () => ({ w: null, r: null, rir: null }));
@@ -304,9 +308,9 @@ function stripHtml(st, n) {
 
 // One line per set: number, last time, kg, reps, reps left, check.
 // `was` is what last time's weight meant, when that is not what it means today.
-function rowHtml(s, ex, entry, i, last, next, strip, was) {
+function rowHtml(s, ex, entry, i, last, next, strip, was, target) {
   const st = (entry && entry.sets[i]) || {};
-  const v = rowView(entry, i, last, !!s.finishedAt);
+  const v = rowView(entry, i, last, !!s.finishedAt, target);
   const logged = v.look === 'logged';
   const ref = previousSet(last, i);
   const n = i + 1;
@@ -337,6 +341,9 @@ function exHtml(s, ex) {
   const strip = ui.panel !== null ? ui.panel : next; // one strip at a time
   const load = entry ? entryLoad(entry, ex.id) : loadOf(ex);
   const lastLoad = last ? entryLoad(last.entry, ex.id) : load;
+  const todo = adviceFor(ex, last);
+  const planned = ex.swapFor ? (plan().days[s.day]?.exercises || []).find((x) => x.id === ex.swapFor) : null;
+  const canSwap = !s.finishedAt && !ex.extra && !ex.swappedAway && !full;
   // Taking an exercise out again: one added to this workout only while nothing is typed in it,
   // one that was kept in the day at any time (what is logged of it stays in this workout).
   const remove = ex.added ? `<button type="button" class="link quiet" data-unkeep="${esc(ex.id)}">Remove from Day ${esc(s.day)}</button>`
@@ -344,12 +351,15 @@ function exHtml(s, ex) {
   return `<section class="ex open" data-ex="${esc(ex.id)}">${head}
     <div class="ex-body">
       ${ex.note || done ? `<p class="plan-note">${esc([done ? range(ex) : '', ex.note].filter(Boolean).join(' · '))}</p>` : ''}
-      <p class="hint">${esc(hint(ex, last))}</p>
+      ${planned ? `<p class="plan-note">Instead of ${esc(planned.name)}, this workout only</p>` : ''}
+      <div class="advice"><p class="hint">${esc(todo.text)}</p>
+        ${canSwap ? `<button type="button" class="swap" data-swap aria-expanded="${ui.swap !== null}">${SWAP}Swap</button>` : ''}</div>
+      ${canSwap && ui.swap !== null ? swapHtml(s, ex) : ''}
       ${last ? `<a class="last" href="#/x/${encodeURIComponent(ex.id)}"><span>Last time · ${esc(niceDate(last.session.date))}${last.entry.note ? ` · ${esc(last.entry.note)}` : ''}</span>${CHEV}</a>` : ''}
       <div class="cols"><span>Set</span><span>Last</span>
         <button type="button" class="unit" data-load="${esc(ex.id)}" aria-label="${esc(ex.name)}: the weight is ${loadLabel(load)}. Tap to change">kg <b>${loadLabel(load)}</b></button>
         <span>Reps</span><span>Left</span><span></span></div>
-      ${Array.from({ length: rows }, (_, i) => rowHtml(s, ex, entry, i, last, next, i === strip, lastLoad === load ? '' : loadLabel(lastLoad))).join('')}
+      ${Array.from({ length: rows }, (_, i) => rowHtml(s, ex, entry, i, last, next, i === strip, lastLoad === load ? '' : loadLabel(lastLoad), todo.w)).join('')}
       <div class="ex-tools">
         <button type="button" class="link" data-addset="${esc(ex.id)}">+ set</button>
         ${entry && entry.sets.length > 1 ? `<button type="button" class="link" data-rmset="${esc(ex.id)}">− set</button>` : ''}
@@ -358,6 +368,26 @@ function exHtml(s, ex) {
       ${remove}
     </div>
   </section>`;
+}
+
+// ----- "Swap": what to do instead when the machine is taken. One tap on a name swaps it.
+function swapListHtml(s, ex) {
+  const name = ui.swap.trim();
+  const found = swapOptions(plan(), data, s, ex, name);
+  const isNew = name && !sameExercise([...found, ...allExercises()], name);
+  return `${found.slice(0, 6).map((x) => {
+    const last = lastEntry(data, x.id, s.id);
+    return `<button type="button" class="pick" data-swapto="${esc(x.id)}"><strong>${esc(x.name)}</strong><span class="sub">${esc(x.id === ex.swapFor ? 'Planned' : last ? formatSets({ sets: doneSets(last.entry).slice(0, 1) }) : 'New')}</span></button>`;
+  }).join('')}
+    ${isNew ? `<button type="button" class="pick" data-swapnew><strong>Use “${esc(name)}”</strong><span class="sub">New</span></button>` : ''}
+    ${name && !found.length && !isNew ? '<p class="muted small">Already in this day</p>' : ''}`;
+}
+
+function swapHtml(s, ex) {
+  return `<div class="swapp" role="group" aria-label="Do instead of ${esc(ex.name)}">
+    <input id="sname" autocomplete="off" autocapitalize="words" autocorrect="off" enterkeyhint="done" placeholder="Tap one, or type another" value="${esc(ui.swap)}" aria-label="Another exercise">
+    <div id="swaplist">${swapListHtml(s, ex)}</div>
+  </div>`;
 }
 
 // ----- "Add exercise": a row at the end of the workout that opens into a small form
@@ -497,7 +527,7 @@ function renderSession(id) {
   let exs = exercisesFor(s);
   const title = plan().days[s.day]?.title || '';
   chrome(`Day ${s.day}${title ? ` · ${title}` : ''}`, '#/');
-  if (ui.sid !== id) ui = { sid: id, open: s.finishedAt ? null : nextOpenExercise(exs, s, null), panel: null, armed: false, add: null };
+  if (ui.sid !== id) ui = { sid: id, open: s.finishedAt ? null : nextOpenExercise(exs, s, null), panel: null, armed: false, add: null, swap: null, swapOn: null };
   ui.armed = false;
 
   const sid = s.id;
@@ -508,6 +538,7 @@ function renderSession(id) {
     const sess = cur();
     exs = exercisesFor(sess); // exercises can be added and removed while the workout is open
     if (!exOf(ui.open)) ui.open = null;
+    if (ui.swapOn !== ui.open) { ui.swap = null; ui.swapOn = ui.open; } // the list belongs to the exercise it was opened on
     const m = minutes(sess);
     const y = scrollY;
     app().innerHTML = `
@@ -581,6 +612,11 @@ function renderSession(id) {
       else if (t.id === 'amax') a.max = parseNum(t.value);
       return;
     }
+    if (t.id === 'sname') { // not part of the log until a name is tapped
+      ui.swap = t.value;
+      $('#swaplist').innerHTML = swapListHtml(sess, exOf(ui.open)); // only the list: the field keeps its focus
+      return;
+    }
     if (t.dataset.note) ensureEntry(sess, exOf(t.dataset.note)).note = t.value;
     else if (t.id === 'snote') sess.note = t.value;
     else if (t.id === 'sdate') { if (!t.value) return; sess.date = t.value; } else return;
@@ -617,7 +653,7 @@ function renderSession(id) {
       const more = firstOpenSet(ex, sess.entries[ex.id]);
       const nextId = more === -1 ? nextOpenExercise(exs, sess, ex.id) : ex.id;
       if (!sess.finishedAt) {
-        if (nextId) startRest(restSeconds(ex, exs.indexOf(ex))); // no rest after the last set of the day
+        if (nextId) startRest(restSeconds(ex, exs.filter((x) => !x.swappedAway || x === ex).indexOf(ex))); // no rest after the last set of the day
         else { meta.rest = null; saveMeta(); }
         if (more === -1) ui.open = nextId; // exercise complete: on to the next one with sets to do
       }
@@ -652,6 +688,21 @@ function renderSession(id) {
       if (!sess.finishedAt) changePlan(setPlanLoad(plan(), ex.id, entry.load, stamp()));
       edited(sess);
       draw(false);
+    } else if (t.dataset.swap !== undefined) {
+      ui.swap = ui.swap === null ? '' : null;
+      draw(false);
+    } else if (t.dataset.swapto || t.dataset.swapnew !== undefined) {
+      const ex = exOf(ui.open);
+      const name = ui.swap.trim().replace(/\s+/g, ' ');
+      const to = t.dataset.swapto
+        ? swapOptions(plan(), data, sess, ex, ui.swap).find((x) => x.id === t.dataset.swapto)
+        : { id: newExerciseId(name, takenIds(plan(), data)), name, load: defaultLoad(null, name) };
+      swapExercise(sess, ex, to);
+      edited(sess);
+      ui.open = to.id;
+      ui.panel = null;
+      toast(to.id === ex.swapFor ? `Back to ${to.name}` : `${to.name} for this workout`);
+      draw(true);
     } else if (t.dataset.add !== undefined) {
       ui.add = { name: '', pick: null, sets: 2, min: 8, max: 12, load: null, keep: false };
       draw(false);
@@ -783,7 +834,7 @@ function renderExercise(id, from) {
   const plain = ex.load === 'total' && loads.every((l) => l === 'total');
   app().innerHTML = `
     <p class="muted small">${esc([ex.days.length ? `Day ${ex.days.join(', ')}` : '', ex.sets ? range(ex) : '', `kg ${loadLabel(ex.load)}`, ex.note].filter(Boolean).join(' · '))}</p>
-    <p class="hint">${esc(hint(ex, list[0] || null))}</p>
+    <p class="hint">${esc(adviceFor(ex, list[0] || null).text)}</p>
     <div class="list">${list.length ? list.slice(0, 100).map((h, i) => `<a class="hist tall" href="#/s/${esc(h.session.id)}">
       <span class="when">${esc(niceDate(h.session.date))} · Day ${esc(h.session.day)}${plain ? '' : ` · ${loadLabel(loads[i])}`}</span>
       <strong class="sets">${esc(formatSets(h.entry))}</strong>
@@ -922,24 +973,24 @@ $('#status').onclick = () => { if (meta.lastError || !configured()) location.has
 // Typing replaces the number instead of adding to it, and the row stays in sight above the keyboard.
 // In the "Add exercise" form the name field goes to the top, so the matches under it show above the keyboard.
 const inSight = (el) => {
-  if (el.id === 'aname') scrollBy(0, el.getBoundingClientRect().top - visibleBand().top);
+  if (el.id === 'aname' || el.id === 'sname') scrollBy(0, el.getBoundingClientRect().top - visibleBand().top);
   else keepVisible(el.closest('.set, .arow'));
 };
 document.addEventListener('focusin', (e) => {
-  if (!e.target.matches('.set input, .addp input')) return;
-  if (e.target.id !== 'aname') setTimeout(() => { try { e.target.select(); } catch { /* not selectable */ } }, 0);
+  if (!e.target.matches('.set input, .addp input, #sname')) return;
+  if (e.target.id !== 'aname' && e.target.id !== 'sname') setTimeout(() => { try { e.target.select(); } catch { /* not selectable */ } }, 0);
   setTimeout(() => { if (document.activeElement === e.target) inSight(e.target); }, 350); // once the keyboard is up
 });
 if (window.visualViewport) {
   visualViewport.addEventListener('resize', () => {
     const a = document.activeElement;
-    if (a && a.matches('.set input, .addp input')) inSight(a);
+    if (a && a.matches('.set input, .addp input, #sname')) inSight(a);
   });
 }
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
   if (e.target.matches('.set .w')) $('.r', e.target.closest('.set')).focus();
-  else if (e.target.matches('.set input, .note, .addp input')) e.target.blur();
+  else if (e.target.matches('.set input, .note, .addp input, #sname')) e.target.blur();
 });
 document.addEventListener('touchstart', () => {}, { passive: true }); // lets iOS show the pressed state of buttons
 addEventListener('hashchange', route);

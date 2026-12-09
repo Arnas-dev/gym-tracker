@@ -1,5 +1,5 @@
 // Offline copy of the app itself. Network first (so updates arrive), cache after 3 s or when offline.
-const CACHE = 'gymlog-v4';
+const CACHE = 'gymlog-v5';
 const FILES = ['./', './index.html', './app.js', './core.js', './styles.css', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
