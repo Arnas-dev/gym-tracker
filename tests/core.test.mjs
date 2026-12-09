@@ -100,6 +100,11 @@ test('a drop set at the end changes nothing about the advice', () => {
   }
 });
 
+test('on a day with two sets, a third set done on another day does not hold the weight back', () => {
+  const two = { ...press, sets: 2 };
+  assert.deepEqual(advice(two, last(reps(45, 12, 11, 8)), 2.5), advice(two, last(reps(45, 12, 11)), 2.5));
+});
+
 test('a heavier try that fell under the range does not become the weight to stay at', () => {
   assert.equal(advice(press, last([{ w: 45, r: press.max }, { w: 50, r: press.min - 2 }]), 2.5).w, 45);
 });

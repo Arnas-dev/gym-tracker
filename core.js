@@ -249,6 +249,7 @@ export function stepFor(data, exercise) {
 // What to do this time, from the last time this exercise was done: `text` to read and `w`, the weight to
 // start from (null: nothing to go on). Judged on the sets at the working weight: the heaviest one that
 // reached the range, else the first set's. So a drop set or a try at a heavier weight does not count.
+// Only as many sets as today has count: a third set on one day says nothing about a day with two.
 // Later sets may fall SLACK reps behind, at the top of the range (go up) and at the bottom (go down).
 // Reps left count as reps that were there when a set stopped under the range.
 const SLACK = 2;
@@ -260,7 +261,7 @@ export function advice(exercise, last, step) {
   const could = (st) => st.r + (st.rir || 0);
   const reached = sets.slice(0, exercise.sets).filter((st) => could(st) >= min);
   const w = reached.length ? Math.max(...reached.map((st) => st.w || 0)) : sets[0].w || 0;
-  const work = sets.filter((st) => (st.w || 0) === w);
+  const work = sets.filter((st) => (st.w || 0) === w).slice(0, exercise.sets);
   const later = Math.max(min, max - SLACK);
   const to = (kg) => Math.round(kg * 100) / 100;
 
